@@ -18,6 +18,7 @@ static float s_cam_yaw = 0.0f;
 static float s_cam_pitch = 0.35f;
 static float s_cam_dist = 8.0f;
 static int s_was_orbiting = 0;
+static int s_invert_camera_y;
 
 /* Helper to check if current level disables free camera orbit */
 static int is_camera_locked_level(void) {
@@ -77,50 +78,21 @@ void hle_cam_follow_step(SH4Ctx *c) {
         return;
     }
 
-    uint32_t cfg2 = *(uint32_t *)hle_ptr(camCfg + 0x0c);
-    if (!hle_is_ram(cfg2)) {
+    /* Orbit Rayman directly rather than depending on the engine's intermittently updated camera target. */
+    uint32_t pmat = *(uint32_t *)hle_ptr(raymanSO + 0x24);
+    if (!hle_is_ram(pmat)) {
         s_was_orbiting = 0;
         hle_orig(c, 0x8C08CD74);
         return;
     }
 
-    uint32_t trackedSO = *(uint32_t *)hle_ptr(cfg2 + 0x68);
-    uint32_t mode      = *(uint32_t *)hle_ptr(camCfg + 0x60);
-
-    /* Target check & mode filtering: standard follow mode only (mode 0, tracking Rayman) */
-    if (trackedSO != raymanSO || mode != 0) {
-        s_was_orbiting = 0;
-        hle_orig(c, 0x8C08CD74);
-        return;
-    }
-
-    /* Engine gate checks: verify if original camera rotation controls are enabled.
-     * Original engine functions (f_8c09f560, f_8c0a0dbc, f_8c0a0ca0, f_8c0a1100)
-     * disable manual camera rotation whenever any of the following are set:
-     *  - camCfg + 0x74 bit 0x02: manual rotation inhibited
-     *  - camCfg + 0x75 bit 0x08: camera rotation adjust inhibited
-     *  - cfg2 + 0x72 bits 0x2000 (tracking locked), 0x1000 (angular adjust locked), 0x0008 (movement locked)
-     *  - camData + 12 bit 0x2000: camera control locked
-     *  - camData + 8 bit 0x2000: camera locked
-     *  - camData + 0x282 bit 0x0004: follow step bypassed
-     */
-    uint8_t flags74   = *(uint8_t *)hle_ptr(camCfg + 0x74);
-    uint8_t flags75   = *(uint8_t *)hle_ptr(camCfg + 0x75);
-    uint16_t flags72  = *(uint16_t *)hle_ptr(cfg2 + 0x72);
-    uint32_t flags12  = *(uint32_t *)hle_ptr(camData + 12);
-    uint32_t flags8   = *(uint32_t *)hle_ptr(camData + 8);
-    uint16_t flags282 = *(uint16_t *)hle_ptr(camData + 0x282);
-
-    if ((flags74 & 0x02u) != 0 ||
-        (flags75 & 0x08u) != 0 ||
-        (flags72 & (0x2000u | 0x1000u | 0x0008u)) != 0 ||
-        (flags12 & 0x2000u) != 0 ||
-        (flags8 & 0x2000u) != 0 ||
-        (flags282 & 0x0004u) != 0) {
-        s_was_orbiting = 0;
-        hle_orig(c, 0x8C08CD74);
-        return;
-    }
+    float ray_pos[3];
+    memcpy(ray_pos, hle_ptr(pmat + 0x58), 12);
+    float T[3] = {
+        ray_pos[0] + *(float *)hle_ptr(pmat + 0x20) * 1.4f,
+        ray_pos[1] + *(float *)hle_ptr(pmat + 0x24) * 1.4f,
+        ray_pos[2] + *(float *)hle_ptr(pmat + 0x28) * 1.4f
+    };
 
     /* Read pad state */
     uint32_t btns = 0;
@@ -149,6 +121,7 @@ void hle_cam_follow_step(SH4Ctx *c) {
     /* Right stick deflection (128 = center, 0..255) */
     float rx = (float)((int)pad.joy2x - 128) / 127.0f;
     float ry = -(float)((int)pad.joy2y - 128) / 127.0f; /* joy2y: 0 is up, 255 is down -> positive is up */
+    if (s_invert_camera_y) ry = -ry;
 
     float mag = sqrtf(rx * rx + ry * ry);
     const float deadzone = 0.15f;
@@ -175,32 +148,10 @@ void hle_cam_follow_step(SH4Ctx *c) {
         return;
     }
 
-    /* Read tracked target T from camData + 0x230 */
-    float T[3];
-    memcpy(T, hle_ptr(camData + 0x230), 12);
-
-    /* Read Rayman's matrix for orientation and position */
-    uint32_t pmat = *(uint32_t *)hle_ptr(raymanSO + 0x24);
-    if (!hle_is_ram(pmat)) {
-        s_was_orbiting = 0;
-        hle_orig(c, 0x8C08CD74);
-        return;
-    }
-
-    float ray_pos[3];
-    memcpy(ray_pos, hle_ptr(pmat + 0x58), 12);
-
-    if (T[0] == 0.0f && T[1] == 0.0f && T[2] == 0.0f) {
-        T[0] = ray_pos[0];
-        T[1] = ray_pos[1];
-        T[2] = ray_pos[2] + 1.4f;
-    }
-
     /* Check distance from current camera position curC to target T.
      * In normal 3rd-person follow mode, distance is typically 8.0f (minimum ~5.4f against walls).
      * In First-Person Look Mode, the camera zooms into Rayman's head/eyes (distance < 2.0f).
-     * If distance < 4.5f, First Person Look Mode is active: yield to native engine so
-     * the player can look around freely in First Person Mode without being pulled out into 3rd person! */
+     * Use distance only to initialize orbit radius; collision may temporarily shrink it. */
     float curC[3];
     memcpy(curC, hle_ptr(curC_ptr), 12);
     float dx = curC[0] - T[0];
@@ -208,24 +159,6 @@ void hle_cam_follow_step(SH4Ctx *c) {
     float dz = curC[2] - T[2];
     float hdist = sqrtf(dx * dx + dy * dy);
     float total_dist = sqrtf(hdist * hdist + dz * dz);
-
-    if (total_dist < 4.5f) {
-        s_was_orbiting = 0;
-        hle_orig(c, 0x8C08CD74);
-        return;
-    }
-
-    /* Underwater diving / 3D orientation check:
-     * Row 2 of Rayman's matrix represents his local Up vector.
-     * On ground/land, rM22 is ~1.0f (vertical Z-up).
-     * When swimming/diving underwater, Rayman pitches in 3D (rM22 < 0.80f).
-     * When diving, yield to native code so the native 3D swimming camera is not overridden! */
-    float rM22 = *(float *)hle_ptr(pmat + 0x28);
-    if (rM22 < 0.80f) {
-        s_was_orbiting = 0;
-        hle_orig(c, 0x8C08CD74);
-        return;
-    }
 
     /* Extract delta time dt from fr4 */
     float dt = 0.0166667f;
@@ -305,5 +238,6 @@ void hle_cam_follow_step(SH4Ctx *c) {
 
 void hle_camera_init(void) {
     if (!hle_switch("ENABLE_360_CAM")) return; // Disabled by default
+    s_invert_camera_y = hle_switch("INVERT_CAMERA_Y");
     hle_hook(0x8C08CD74, hle_cam_follow_step);
 }

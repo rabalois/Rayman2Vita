@@ -94,8 +94,13 @@ int _newlib_heap_size_user = 96 * 1024 * 1024;
 
 static SH4Ctx ctx;
 
+#ifndef R2_NO_FILE_LOG
+#define R2_NO_FILE_LOG 0
+#endif
+
 /* [vita] messages go to hle_log (stderr -> Vita3K console) AND to ux0:data/rayman2/rayman2.log (flushed per line: survives a crash,
  * works on real hardware where stderr goes nowhere). */
+#if !R2_NO_FILE_LOG
 static SceUID s_logfd = -1;
 /* Wait-free logging.  v13/rt2 showed the render thread (which printed the 12-line [perf] block) stuck for 0.1 - 0.8 s at every 300-frame boundary, first with synchronous SD writes, then still with a
  * mutex-like spin lock shared with a low-priority writer thread (a priority-inversion candidate: a higher-priority thread spinning on a lock held by a preempted lower-priority thread on the same core).
@@ -132,12 +137,6 @@ static void vita_log_ring(int ring, const char *fmt, va_list ap) {
     }
     ring_put(&s_ring[ring], buf, n);
 }
-static void vita_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
-static void vita_log(const char *fmt, ...) { va_list ap; va_start(ap, fmt); vita_log_ring(0, fmt, ap); va_end(ap); }
-static void vita_log_aud(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
-static void vita_log_aud(const char *fmt, ...) { va_list ap; va_start(ap, fmt); vita_log_ring(2, fmt, ap); va_end(ap); }
-static void vita_log_rt(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
-static void vita_log_rt(const char *fmt, ...) { va_list ap; va_start(ap, fmt); vita_log_ring(1, fmt, ap); va_end(ap); }
 uint32_t r2_perf_post_dbg[4];   /* us in perf_post: switch check / mailbox copy / NO_PERF_LOG value / calls ([rstall] in vita_gl_render.c) */
 static void perf_post(const R2Perf *snap, unsigned long frame) {     /* render thread: wait-free copy of ~500 bytes */
     const uint64_t p0 = sceKernelGetProcessTimeWide();
@@ -180,6 +179,27 @@ static void vita_log_start_async(void) {
     SceUID t = sceKernelCreateThread("rayman2_log", log_writer_thread, 0x10000100 + 60, 64 * 1024, 0, SCE_KERNEL_CPU_MASK_USER_ALL, NULL);
     if (t >= 0 && sceKernelStartThread(t, 0, NULL) >= 0) { r2_perf_post = perf_post; s_log_async = 1; }
 }
+#else
+uint32_t r2_perf_post_dbg[4];
+static void vita_log_ring(int ring, const char *fmt, va_list ap) {
+    (void)ring;
+#if R2_CLIB_PRINTF
+    char buf[512];
+    vsnprintf(buf, sizeof buf, fmt, ap);
+    sceClibPrintf("%s\n", buf);
+#else
+    (void)fmt;
+    (void)ap;
+#endif
+}
+#endif
+
+static void vita_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static void vita_log(const char *fmt, ...) { va_list ap; va_start(ap, fmt); vita_log_ring(0, fmt, ap); va_end(ap); }
+static void vita_log_aud(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static void vita_log_aud(const char *fmt, ...) { va_list ap; va_start(ap, fmt); vita_log_ring(2, fmt, ap); va_end(ap); }
+static void vita_log_rt(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static void vita_log_rt(const char *fmt, ...) { va_list ap; va_start(ap, fmt); vita_log_ring(1, fmt, ap); va_end(ap); }
 
 /* Update controller state from PS Vita hardware to Dreamcast Maple pad */
 /* 16:9 (the game's own wide mode, see ta_hle.c): default on; -DR2_VITA_WIDE=0 builds with the 4:3 pillarbox default; SELECT toggles at run time. */
@@ -198,8 +218,8 @@ static void vita_update_input(void) {
 
     uint32_t dc_buttons = 0;
     if (pad.buttons & SCE_CTRL_CROSS)    dc_buttons |= PAD_A;
-    if (pad.buttons & SCE_CTRL_CIRCLE)   dc_buttons |= PAD_B;
-    if (pad.buttons & SCE_CTRL_SQUARE)   dc_buttons |= PAD_X;
+    if (pad.buttons & SCE_CTRL_CIRCLE)   dc_buttons |= PAD_X;
+    if (pad.buttons & SCE_CTRL_SQUARE)   dc_buttons |= PAD_B;
     if (pad.buttons & SCE_CTRL_TRIANGLE) dc_buttons |= PAD_Y;
     if (pad.buttons & SCE_CTRL_START)    dc_buttons |= PAD_START;
     if (pad.buttons & SCE_CTRL_UP)       dc_buttons |= PAD_UP;
@@ -223,7 +243,9 @@ static void vita_input_callback(SH4Ctx *c) {
     vita_update_input();
 }
 
+#if !R2_NO_FILE_LOG
 static void perf_sink(const char *line) { vita_log_rt("%s", line); }
+#endif
 static uint64_t acc_render, acc_swap, acc_ta, acc_ta_n;
 #ifdef R2_VITA_PROFILE
 /* make -f Makefile.vita PROFILE=1: hot-spot split via the linker (-Wl,--wrap): time spent in the GL submit and in the swap (vsync wait) per frame. */
@@ -313,8 +335,10 @@ static void vita_set_clocks(void) {
 #endif
 static int game_main(void) {
     hle_verbose = R2_VITA_VERBOSE;
+#if !R2_NO_FILE_LOG
     r2_perf_sink = perf_sink;
     vita_log_start_async();
+#endif
 #ifdef R2_USE_VITADEBUGGER
     vita_debugger_init();
 #endif

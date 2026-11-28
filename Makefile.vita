@@ -25,7 +25,7 @@ HLE_DIR         := $(RECOMP_DIR)/hle
 # -ffunction-sections/--gc-sections drops unused generated functions; -fno-strict-aliasing is needed by the guest-memory casts.
 # OPT: -O3 + -fno-math-errno (sqrtf -> single vsqrt.f32 instead of the errno-setting newlib wrapper). Deliberately NOT -funsafe-math-optimizations/-ffast-math: they allow
 # reassociation, reciprocal-division and NEON float vectorisation (NEON ignores FPSCR RMode and always flushes), which would change the bit-exact SH-4 FPU semantics.
-# OPT_HOT: flags for everything that is not cold. OPT_COLD=cold (default) marks guest functions that never ran in the profiled host scenes (re_analysis/dc/hot_funcs.txt, ~60% of the 5705
+# OPT_HOT: flags for everything that is not cold. OPT_COLD=cold marks guest functions that never ran in the profiled host scenes (re_analysis/dc/hot_funcs.txt, ~60% of the 5705
 # lifted functions) with GCC's cold attribute (optimised for size, placed in .text.unlikely) via hle/coldmark.py; OPT_COLD=none compiles everything with OPT_HOT; OPT_COLD=<attribute text>
 # passes that attribute instead. Whole-program variants: OPT_HOT="-Os ..." / "-O2 ...". Text sizes of the variants: re_analysis/dc/notes_perf_cpu2.md.
 # ------------------------------------------------------------------------------
@@ -38,7 +38,8 @@ VARIANT         ?= v0_base
 V_OPT_HOT       :=
 V_OPT_COLD      :=
 V_DEFS          :=
-V_ORDER         ?= 1
+# Profiling data is optional; use hot ordering by default only when it exists.
+V_ORDER         ?= $(if $(wildcard $(HOT_LIST)),1,0)
 OS_COLD         := __attribute__((cold,optimize("Os")))
 ifeq ($(VARIANT),v0_base)
 V_DEFS          := -DR2_FASTCHK_SUB
@@ -87,6 +88,16 @@ OPT_HOT         ?= $(if $(V_OPT_HOT),$(V_OPT_HOT),-O3 -fno-math-errno -fomit-fra
 OPT_COLD        ?= $(if $(V_OPT_COLD),$(V_OPT_COLD),none)
 OPT             ?= $(OPT_HOT)
 HOT_LIST        ?= re_analysis/dc/hot_funcs.txt
+ifneq ($(OPT_COLD),none)
+ifeq ($(wildcard $(HOT_LIST)),)
+$(error OPT_COLD=$(OPT_COLD) requires HOT_LIST='$(HOT_LIST)')
+endif
+endif
+ifeq ($(V_ORDER),1)
+ifeq ($(wildcard $(HOT_LIST)),)
+$(error V_ORDER=1 requires HOT_LIST='$(HOT_LIST)')
+endif
+endif
 ifeq ($(OPT_COLD),none)
 COLD_FILTER     := cat
 else ifeq ($(OPT_COLD),cold)
@@ -121,6 +132,11 @@ endif
 HD_FORCE_RGBA   ?= 0
 ifeq ($(HD_FORCE_RGBA),1)
 V_DEFS          += -DCPA_HD_FORCE_RGBA
+endif
+# NO_FILE_LOG=1 disables ux0:data/rayman2/rayman2.log and its writer thread
+NO_FILE_LOG     ?= 0
+ifeq ($(NO_FILE_LOG),1)
+V_DEFS          += -DR2_NO_FILE_LOG=1
 endif
 
 CFLAGS          := $(OPT) -mcpu=cortex-a9 -mfpu=neon -mfloat-abi=hard \
@@ -256,7 +272,7 @@ $(BUILD_DIR):
 	mkdir -p $(BUILD_DIR)
 
 # variant.c: name + flags of this build (rewritten only when the text changes, so make stays quiet); linked into the binary and logged by vita_main.c / perf.c
-VARIANT_FLAGS   := OPT_HOT=[$(OPT_HOT)] OPT_COLD=[$(OPT_COLD)] V_DEFS=[$(V_DEFS)] EXTRA_CFLAGS=[$(EXTRA_CFLAGS)] ORDER=$(if $(V_ORDER),hot-first,none) PROFILE=$(PROFILE) AUDIO=$(if $(filter 1,$(USE_CLEANROOM_AUDIO)),cleanroom,aica)
+VARIANT_FLAGS   := OPT_HOT=[$(OPT_HOT)] OPT_COLD=[$(OPT_COLD)] V_DEFS=[$(V_DEFS)] EXTRA_CFLAGS=[$(EXTRA_CFLAGS)] ORDER=$(if $(filter 1,$(V_ORDER)),hot-first,none) PROFILE=$(PROFILE) AUDIO=$(if $(filter 1,$(USE_CLEANROOM_AUDIO)),cleanroom,aica)
 VAR_ESC         = $(subst ",\",$(subst \,\\,$(1)))
 .PHONY: FORCE
 FORCE:
@@ -285,7 +301,7 @@ $(BUILD_DIR)/rename.sed: $(HLE_DIR)/mkstubs.py $(HGEN)/recomp_decls.h $(wildcard
 $(BUILD_DIR)/hook_stubs.c: $(BUILD_DIR)/rename.sed
 	@true
 
-$(BUILD_DIR)/recomp_%.o: $(HGEN)/recomp_%.c $(RECOMP_DIR)/runtime.h $(HGEN)/recomp_decls.h $(HLE_DIR)/enter.h $(BUILD_DIR)/rename.sed $(HOT_LIST) $(HLE_DIR)/coldmark.py | $(BUILD_DIR)
+$(BUILD_DIR)/recomp_%.o: $(HGEN)/recomp_%.c $(RECOMP_DIR)/runtime.h $(HGEN)/recomp_decls.h $(HLE_DIR)/enter.h $(BUILD_DIR)/rename.sed $(if $(filter none,$(OPT_COLD)),,$(HOT_LIST)) $(HLE_DIR)/coldmark.py | $(BUILD_DIR)
 	sed -E -f $(BUILD_DIR)/rename.sed $< | $(COLD_FILTER) | $(CC) $(CFLAGS) -include $(HLE_DIR)/enter.h -x c - -c -o $@
 
 $(BUILD_DIR)/recomp_functab.o: $(HGEN)/recomp_functab.c $(RECOMP_DIR)/runtime.h $(HGEN)/recomp_decls.h | $(BUILD_DIR)
@@ -305,7 +321,7 @@ $(BUILD_DIR)/snd_vita.o: src/platform/vita/snd_vita.c | $(BUILD_DIR)
 
 $(BUILD_DIR)/vitagl_nosplash.o: src/platform/vita/vitagl_nosplash.c | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
-$(ELF): $(ALL_OBJS) $(if $(V_ORDER),$(HOT_ORDER)) | $(BUILD_DIR)
+$(ELF): $(ALL_OBJS) $(if $(filter 1,$(V_ORDER)),$(HOT_ORDER)) | $(BUILD_DIR)
 	$(CC) $(CFLAGS) $(LDFLAGS) $(filter-out %.ld,$^) $(LIBS) -o $@
 
 $(VELF): $(ELF)
