@@ -218,9 +218,9 @@ static void vita_update_input(void) {
 
     uint32_t dc_buttons = 0;
     if (pad.buttons & SCE_CTRL_CROSS)    dc_buttons |= PAD_A;
-    if (pad.buttons & SCE_CTRL_CIRCLE)   dc_buttons |= PAD_X;
+    if (pad.buttons & SCE_CTRL_CIRCLE)   dc_buttons |= PAD_B;
     if (pad.buttons & SCE_CTRL_SQUARE)   dc_buttons |= PAD_B;
-    if (pad.buttons & SCE_CTRL_TRIANGLE) dc_buttons |= PAD_Y;
+    // if (pad.buttons & SCE_CTRL_TRIANGLE) dc_buttons |= PAD_Y;
     if (pad.buttons & SCE_CTRL_START)    dc_buttons |= PAD_START;
     if (pad.buttons & SCE_CTRL_UP)       dc_buttons |= PAD_UP;
     if (pad.buttons & SCE_CTRL_DOWN)     dc_buttons |= PAD_DOWN;
@@ -229,7 +229,7 @@ static void vita_update_input(void) {
 
     PadAnalog dc_analog;
     dc_analog.lt = (pad.buttons & SCE_CTRL_LTRIGGER) ? 255 : 0;
-    dc_analog.rt = (pad.buttons & SCE_CTRL_RTRIGGER) ? 255 : 0;
+    dc_analog.rt = (pad.buttons & (SCE_CTRL_RTRIGGER | SCE_CTRL_TRIANGLE)) ? 255 : 0;
     dc_analog.joyx = pad.lx;
     dc_analog.joyy = pad.ly;
     dc_analog.joy2x = pad.rx;
