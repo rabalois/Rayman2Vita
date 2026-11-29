@@ -11,6 +11,7 @@ build_vita/
 *.vpk
 ISOs/
 assets/
+staged/
 CPA_Engine/
 tools/out/
 tools/test_pvr_host
