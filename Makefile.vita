@@ -186,11 +186,14 @@ LIBS            := -lvitaGL \
                    -lstdc++ \
                    -lm
 
-# VitaDebugger support (make DEBUGGER=1)
+# Audio, rendering, and HD staging use pthreads regardless of debugger support.
+LIBS            += -pthread
+
+# VitaSDK UVDB breakpoint support (make DEBUGGER=1; runtime switches DEBUGGER and DEBUGGER_BREAK)
 DEBUGGER        ?= 1
 ifeq ($(DEBUGGER),1)
 CFLAGS          += -DR2_USE_VITADEBUGGER
-LIBS            += -luvdb -lkubridge_stub -lSceNet_stub -lSceNetPs_stub -lSceNetCtl_stub -lSceKernelModulemgr_stub -pthread
+LIBS            += -luvdb -lkubridge_stub -lSceNet_stub -lSceNetPs_stub -lSceNetCtl_stub -lSceKernelModulemgr_stub
 endif
 
 # Audio module: cleanroom audio engine (0 = fallback to AICA emulator snd.c, 1 = cleanroom audio)
@@ -248,6 +251,9 @@ COMMON_OBJS     := $(BUILD_DIR)/recomp_functab.o \
 COMMON_OBJS     += $(BUILD_DIR)/variant.o $(BUILD_DIR)/cpa_hd_tex.o $(BUILD_DIR)/cpa_hd_manifest.o $(BUILD_DIR)/cpa_hd_pak.o $(BUILD_DIR)/cpa_hd_stage.o
 ALL_OBJS        := $(RECOMP_OBJS) $(COMMON_OBJS) $(HLE_OBJS) $(EXTRA_OBJS)
 
+# Recompile debugger consumers when configuration flags recorded in variant.c change.
+$(BUILD_DIR)/hle_vita_main.o $(BUILD_DIR)/hle_vita_gl_render.o: $(BUILD_DIR)/variant.c
+
 ELF             := $(BUILD_DIR)/$(TARGET).elf
 VELF            := $(BUILD_DIR)/$(TARGET).velf
 EBOOT           := $(BUILD_DIR)/eboot.bin
@@ -278,7 +284,7 @@ $(BUILD_DIR):
 	mkdir -p $(BUILD_DIR)
 
 # variant.c: name + flags of this build (rewritten only when the text changes, so make stays quiet); linked into the binary and logged by vita_main.c / perf.c
-VARIANT_FLAGS   := OPT_HOT=[$(OPT_HOT)] OPT_COLD=[$(OPT_COLD)] V_DEFS=[$(V_DEFS)] EXTRA_CFLAGS=[$(EXTRA_CFLAGS)] ORDER=$(if $(filter 1,$(V_ORDER)),hot-first,none) PROFILE=$(PROFILE) AUDIO=$(if $(filter 1,$(USE_CLEANROOM_AUDIO)),cleanroom,aica)
+VARIANT_FLAGS   := OPT_HOT=[$(OPT_HOT)] OPT_COLD=[$(OPT_COLD)] V_DEFS=[$(V_DEFS)] EXTRA_CFLAGS=[$(EXTRA_CFLAGS)] ORDER=$(if $(filter 1,$(V_ORDER)),hot-first,none) PROFILE=$(PROFILE) DEBUGGER=$(DEBUGGER) AUDIO=$(if $(filter 1,$(USE_CLEANROOM_AUDIO)),cleanroom,aica)
 VAR_ESC         = $(subst ",\",$(subst \,\\,$(1)))
 .PHONY: FORCE
 FORCE:

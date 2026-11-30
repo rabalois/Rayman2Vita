@@ -34,13 +34,12 @@
 #include <psp2/sysmodule.h>
 #include <psp2/net/net.h>
 #include <psp2/net/netctl.h>
-#include "uvdb.h"
+#include <uvdb.h>
 
 static void vita_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
-static int s_debugger_active = 0;
 static void vita_debugger_init(void) {
-    if (!hle_switch("DEBUGGER")) return;
-    vita_log("[vita] VitaDebugger: DEBUGGER switch detected, initializing network and uvdb...");
+    if (!hle_switch("DEBUGGER") || !hle_switch("DEBUGGER_BREAK")) return;
+    vita_log("[vita] VitaDebugger: debugger switches detected, initializing network for UVDB...");
     int rc = sceSysmoduleLoadModule(SCE_SYSMODULE_NET);
     if (rc < 0) {
         vita_log("[vita] VitaDebugger: sceSysmoduleLoadModule failed: 0x%08x", rc);
@@ -62,23 +61,8 @@ static void vita_debugger_init(void) {
         vita_log("[vita] VitaDebugger: sceNetCtlInit failed: 0x%08x", rc);
         return;
     }
-    const struct uvdb_config dbg_cfg = {
-        .port = 1234,
-        .max_packet_buffer = 256 * 1024,
-    };
-    uvdb_configure(&dbg_cfg);
-    uvdb_register_thread("rayman2_game");
-    rc = uvdb_start_server();
-    if (rc < 0) {
-        vita_log("[vita] VitaDebugger: uvdb_start_server failed: %d", rc);
-        return;
-    }
-    s_debugger_active = 1;
-    vita_log("[vita] VitaDebugger: server listening on port 1234");
-    if (hle_switch("DEBUGGER_BREAK")) {
-        vita_log("[vita] VitaDebugger: DEBUGGER_BREAK switch detected, entering breakpoint...");
-        uvdb_enter();
-    }
+    vita_log("[vita] VitaDebugger: entering UVDB breakpoint...");
+    uvdb_enter();
 }
 #endif
 
@@ -465,9 +449,6 @@ static int audio_thread(SceSize args, void *argp) {
     unsigned long blocks = 0; int peak = 0, gpeak = 0; uint32_t aud_win_max = 0;
     uint64_t last = sceKernelGetProcessTimeWide();
 #endif
-#ifdef R2_USE_VITADEBUGGER
-    if (s_debugger_active) uvdb_register_thread("rayman2_audio");
-#endif
     vita_log_aud("[vita] audio thread running (port %d)", port);
     for (;;) {
         int16_t *cur_buf = buf[buf_idx];
@@ -508,9 +489,6 @@ static int game_thread(SceSize args, void *argp) {
 int main(int argc, char **argv) {
     (void)argc;
     (void)argv;
-#ifdef R2_USE_VITADEBUGGER
-    uvdb_register_thread("main");
-#endif
 #ifdef R2_NO_GAME_THREAD   /* diagnostic: run on the main thread */
     return game_thread(0, NULL);
 #endif

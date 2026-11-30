@@ -94,6 +94,10 @@ For the lean build used for releases (no profiling instrumentation), add `VARIAN
 For a release build that also compiles out optional telemetry collection, use
 `VARIANT=v11_mintelemetry` (and a distinct `BUILD_DIR`); normal error and startup logs remain.
 
+VitaSDK's UVDB support is enabled by default (`DEBUGGER=1`); the runtime `DEBUGGER` and
+`DEBUGGER_BREAK` switches enter its software breakpoint (waiting for GDB on first hit).
+Use `DEBUGGER=0` to omit it.
+
 To build a single variant for performance experiments, see `tools/vita_variants.sh`.
 
 > The top-level `Makefile` is an older build that produces `Rayman2.vpk`. Use `Makefile.vita`
