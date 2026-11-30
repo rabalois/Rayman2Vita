@@ -5,6 +5,12 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef R2_MIN_TELEMETRY
+#define CPA_GL_STAT(expr) ((void)0)
+#else
+#define CPA_GL_STAT(expr) do { expr; } while (0)
+#endif
+
 void cpa_gl_config_default(CpaGlConfig *c) { memset(c, 0, sizeof *c); c->farZ = 4000.0f; c->drawLayer2 = 1; c->clear = 1; c->clearColor[3] = 1.0f; c->layer2Alpha = 1.0f; c->hudReanchor = 1; }
 
 void cpa_gl_build_matrices(const CpaCamera *cam, int w, int h, CpaFit fit, float farZ, float proj[16], float mv[16]) {
@@ -47,7 +53,7 @@ static void be_upload(void *user, const CpaTexDesc *t) {
     static uint8_t grey[8 * 8 * 4]; static int gi;
     if (!gi) { memset(grey, 0x80, sizeof grey); for (int i = 3; i < 8 * 8 * 4; i += 4) grey[i] = 0xFF; gi = 1; }
     GLuint id = 0; glGenTextures(1, &id); glBindTexture(GL_TEXTURE_2D, id); b->curTex = -1;
-    int real = t->rgba && t->width && t->height, mip = real && t->mip;
+    int real = t->rgba && t->width && t->height;
     /* Level 0 only, RGBA8 straight from cpa_tex (VERIFIED byte-exact vs the oracle's decode, transparent-texel bleed included); mips are generated like the oracle's GL path does for PVR mip chains.
      * Filter: bilinear, nearest mip level when a chain exists (GL_LINEAR_MIPMAP_NEAREST) = the PVR filter field value 1 (see WRAPCHK/FILTCHK in shadow_run for what the game uses). */
     if (real) glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, t->width, t->height, 0, GL_RGBA, GL_UNSIGNED_BYTE, t->rgba);
@@ -56,15 +62,17 @@ static void be_upload(void *user, const CpaTexDesc *t) {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     uint8_t wu = real ? t->wrapU : CPA_WRAP_REPEAT, wv = real ? t->wrapV : CPA_WRAP_REPEAT;
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, wrap_enum(wu)); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, wrap_enum(wv));
-    b->tex[s].va = t->texVa; b->tex[s].id = id; b->tex[s].wrapU = wu; b->tex[s].wrapV = wv; b->tex[s].mip = (uint8_t)mip; b->tex[s].placeholder = (uint8_t)!real; b->nTex++;
-    if (real) b->nUploaded++; else b->nPlaceholder++;
+    b->tex[s].va = t->texVa; b->tex[s].id = id; b->tex[s].wrapU = wu; b->tex[s].wrapV = wv; b->nTex++;
+    CPA_GL_STAT(b->tex[s].mip = (uint8_t)(real && t->mip); b->tex[s].placeholder = (uint8_t)!real;
+        if (real) b->nUploaded++; else b->nPlaceholder++);
 }
 
 static void set_cap(GLenum cap, int *cur, int on) { if (*cur == on) return; if (on) glEnable(cap); else glDisable(cap); *cur = on; }
 
 static void be_begin(void *user, const CpaRenderFrame *f) {
     CpaGlBackend *b = (CpaGlBackend *)user; float proj[16], mv[16];
-    b->verts = f->verts; b->drawsIssued = b->drawsSkipped = b->drawsLayer2 = b->drawsPlaceholder = 0;
+    b->verts = f->verts;
+    CPA_GL_STAT(b->drawsIssued = b->drawsSkipped = b->drawsLayer2 = b->drawsPlaceholder = 0);
     cpa_gl_build_matrices(&f->cam, f->w, f->h, f->fit, b->cfg.farZ, proj, mv);
     glViewport(0, 0, f->w, f->h);
     glMatrixMode(GL_PROJECTION); glLoadMatrixf(proj); glMatrixMode(GL_MODELVIEW); glLoadMatrixf(mv);
@@ -86,14 +94,14 @@ static void be_begin(void *user, const CpaRenderFrame *f) {
 static void be_draw(void *user, const CpaRenderFrame *f, const CpaRenderDraw *d) {
     CpaGlBackend *b = (CpaGlBackend *)user; (void)f;
     if (!d->count) return;
-    if (d->layer && (!b->cfg.drawLayer2 || !d->texVa)) { b->drawsSkipped++; return; }
+    if (d->layer && (!b->cfg.drawLayer2 || !d->texVa)) { CPA_GL_STAT(b->drawsSkipped++); return; }
     int s = d->texVa ? tex_find(b, d->texVa) : -1;
-    if (d->texVa && s < 0) { b->drawsSkipped++; return; }          /* texture was never uploaded */
+    if (d->texVa && s < 0) { CPA_GL_STAT(b->drawsSkipped++); return; }          /* texture was never uploaded */
     if (d->texVa) {
         if (b->curTex != s) { glBindTexture(GL_TEXTURE_2D, b->tex[s].id); b->curTex = s; }
         if (b->tex[s].wrapU != d->wrapU) { glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, wrap_enum(d->wrapU)); b->tex[s].wrapU = d->wrapU; }
         if (b->tex[s].wrapV != d->wrapV) { glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, wrap_enum(d->wrapV)); b->tex[s].wrapV = d->wrapV; }
-        if (b->tex[s].placeholder) b->drawsPlaceholder++;
+        CPA_GL_STAT(if (b->tex[s].placeholder) b->drawsPlaceholder++);
     }
     /* Layer 2 (second texture layer, overlayMode 1..3). INFERRED approximation of the bump lighting: the game draws the polygon a second time with a resident 64x64 PVR2 bump map (S/R
      * texels), UVs x8, translucent (src alpha, inv src alpha, VERIFIED TSP), the bump coefficients K1..K3,Q coming per polygon from the offset colour (UNKNOWN per polygon; the oracle's
@@ -104,7 +112,7 @@ static void be_draw(void *user, const CpaRenderFrame *f, const CpaRenderDraw *d)
     if (d->layer && b->colorArrayOn) { glDisableClientState(GL_COLOR_ARRAY); b->colorArrayOn = 0; }      /* layer 2: constant colour (bump coefficients UNKNOWN) */
     else if (!d->layer && !b->colorArrayOn) { glEnableClientState(GL_COLOR_ARRAY); b->colorArrayOn = 1; }
     if (b->colorA != ca) { glColor4f(1, 1, 1, ca); b->colorA = ca; }
-    if (d->layer) b->drawsLayer2++;
+    if (d->layer) CPA_GL_STAT(b->drawsLayer2++);
     int blend = d->blend != CPA_BLEND_NONE;
     set_cap(GL_BLEND, &b->blendOn, blend);
     if (blend) { unsigned dst = d->blend == CPA_BLEND_ADD ? GL_ONE : GL_ONE_MINUS_SRC_ALPHA; if (b->curSrc != GL_SRC_ALPHA || b->curDst != dst) { glBlendFunc(GL_SRC_ALPHA, dst); b->curSrc = GL_SRC_ALPHA; b->curDst = dst; } }
@@ -113,7 +121,7 @@ static void be_draw(void *user, const CpaRenderFrame *f, const CpaRenderDraw *d)
     set_cap(GL_CULL_FACE, &b->cullOn, d->cullBack);
     int dw = d->pass != CPA_PASS_TRANSLUCENT;                      /* translucent: depth test, no depth write */
     if (b->depthWrite != dw) { glDepthMask(dw ? GL_TRUE : GL_FALSE); b->depthWrite = dw; }
-    glDrawArrays(GL_TRIANGLES, (int)d->first, (int)d->count); b->drawsIssued++;
+    glDrawArrays(GL_TRIANGLES, (int)d->first, (int)d->count); CPA_GL_STAT(b->drawsIssued++);
 }
 void cpa_gl_build_hud_matrix(float aspect, float P[16]) {
     float wv = 480.0f * aspect; memset(P, 0, 16 * sizeof(float));
@@ -123,7 +131,7 @@ void cpa_gl_build_hud_matrix(float aspect, float P[16]) {
 /* 2D pass: the guest's TA screen (640x480 virtual, y down, no depth) over the viewport. 4:3 viewport = the oracle layout (VERIFIED quad geometry/texture/colour/list, hud_compare); other aspects: DESIGN. */
 static void be_draw_hud(void *user, const CpaRenderFrame *f) {
     CpaGlBackend *b = (CpaGlBackend *)user; float P[16], aspect = 4.0f / 3.0f; int vx = 0, vw = f->w;
-    b->hudDraws = b->hudSkipped = 0;
+    CPA_GL_STAT(b->hudDraws = b->hudSkipped = 0);
     if (!f->nHud || f->w <= 0 || f->h <= 0) return;
     if (f->fit == CPA_FIT_PILLARBOX43) { vw = (int)((float)f->h * 4.0f / 3.0f + 0.5f); if (vw > f->w) vw = f->w; vx = (f->w - vw) / 2; }
     else if (f->fit == CPA_FIT_HORPLUS) { aspect = (float)f->w / (float)f->h; if (aspect < 4.0f / 3.0f) aspect = 4.0f / 3.0f; }
@@ -142,7 +150,7 @@ static void be_draw_hud(void *user, const CpaRenderFrame *f) {
     for (uint32_t i = 0; i < f->nHud; i++) {
         const CpaRenderHud *h = &f->hud[i]; const CpaHudQuad *q = &h->q;
         int s = q->texVa ? tex_find(b, q->texVa) : -1;
-        if (q->texVa && s < 0) { b->hudSkipped++; continue; }
+        if (q->texVa && s < 0) { CPA_GL_STAT(b->hudSkipped++); continue; }
         CpaRenderVertex *v = &b->hudV[0];
         static const int ord[6] = { 0, 1, 2, 1, 3, 2 };            /* strip A,B,C,D = triangles (A,B,C),(B,C,D) */
         float dx = 0;
@@ -158,7 +166,7 @@ static void be_draw_hud(void *user, const CpaRenderFrame *f) {
         }
         int blend = h->blend != CPA_BLEND_NONE; set_cap(GL_BLEND, &b->blendOn, blend);
         if (blend) { unsigned dst = h->blend == CPA_BLEND_ADD ? GL_ONE : GL_ONE_MINUS_SRC_ALPHA; if (b->curSrc != GL_SRC_ALPHA || b->curDst != dst) { glBlendFunc(GL_SRC_ALPHA, dst); b->curSrc = GL_SRC_ALPHA; b->curDst = dst; } }
-        glDrawArrays(GL_TRIANGLES, 0, 6); b->hudDraws++;
+        glDrawArrays(GL_TRIANGLES, 0, 6); CPA_GL_STAT(b->hudDraws++);
     }
 }
 static void be_end(void *user) { (void)user; }

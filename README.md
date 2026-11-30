@@ -91,6 +91,8 @@ contain `1ST_READ.BIN` or any game data. You copy those separately (section 5).
 (Without that flag the build packs `assets/dc/1ST_READ.BIN` into the VPK. Do not redistribute such a VPK.)
 
 For the lean build used for releases (no profiling instrumentation), add `VARIANT=v10_lean`.
+For a release build that also compiles out optional telemetry collection, use
+`VARIANT=v11_mintelemetry` (and a distinct `BUILD_DIR`); normal error and startup logs remain.
 
 To build a single variant for performance experiments, see `tools/vita_variants.sh`.
 

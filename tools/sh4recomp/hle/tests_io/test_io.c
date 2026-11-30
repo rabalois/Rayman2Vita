@@ -229,9 +229,14 @@ static void test_fd_cache(void) {
     {   char buf[400]; extern void hle_io_note_reset(void); extern size_t hle_io_note_fmt(char *, size_t);
         hle_io_note_reset(); CHECK(hle_io_note_fmt(buf, sizeof buf) == 0 && buf[0] == 0);
         for (int i = 0; i < 5 && i < n; i++) { call(0x8C0CEFE8, lba[i] + 150, (int32_t)((sz[i] + 2047) >> 11), 0); uint32_t hh = C.r[0]; CHECK(hh != 0); call(0x8C0CE802, hh, 1, dst); if (i == 0) call(0x8C0CE802, hh, 1, dst); call(0x8C0CE6D8, hh, 0, 0); }
-        size_t len = hle_io_note_fmt(buf, sizeof buf); CHECK(len > 0 && len == strlen(buf));
+        size_t len = hle_io_note_fmt(buf, sizeof buf);
+#ifdef R2_MIN_TELEMETRY
+        CHECK(len == 0 && buf[0] == 0);
+#else
+        CHECK(len > 0 && len == strlen(buf));
         CHECK(strstr(buf, " KB @sector ") != NULL); CHECK(n >= 5 ? strstr(buf, "+2 more reads") != NULL : 1);
         char tiny[12]; size_t tl = hle_io_note_fmt(tiny, sizeof tiny); CHECK(tl < sizeof tiny && tl == strlen(tiny));       /* truncation never overruns */
+#endif
         hle_io_note_reset(); CHECK(hle_io_note_fmt(buf, sizeof buf) == 0);
         printf("  note ring: %s\n", len ? "ok" : "empty");
     }
@@ -271,6 +276,11 @@ int main(void) {
     CHECK(nh >= 13);
     test_paths(); test_async_whole_file(); test_async_chunks_and_unaligned(); test_blocking(); test_open_failure();
     test_dirmng_and_gdfs(); test_handle_exhaustion(); test_fd_cache(); test_legit_probes_and_scratch();
+#ifdef R2_MIN_TELEMETRY
+    extern uint64_t hle_io_t_us, hle_io_calls, hle_io_bytes;
+    CHECK(hle_io_stat_calls == 0 && hle_io_lookups == 0 && hle_io_misses == 0);
+    CHECK(hle_io_t_us == 0 && hle_io_calls == 0 && hle_io_bytes == 0);
+#endif
     printf("%d checks, %d failures\n", checks, fails);
     return fails != 0;
 }

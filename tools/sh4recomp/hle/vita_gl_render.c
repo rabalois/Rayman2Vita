@@ -206,7 +206,8 @@ static uint64_t s_pf_pending_parse;              /* render thread: parse time of
 static inline void bind_tex(GLuint id)
 {
     if (s_cur_tex == id) return;
-    glBindTexture(GL_TEXTURE_2D, id); s_cur_tex = id; vita_gl_perf.tex_binds++; pf.tex_bind++;
+    glBindTexture(GL_TEXTURE_2D, id); s_cur_tex = id;
+    R2_TELEMETRY(vita_gl_perf.tex_binds++; pf.tex_bind++);
 }
 
 /* filter / wrap of the texture object for a given TSP word.  PVR2 TSP: bit15 ClampV, bit16 ClampU, bit17 FlipV, bit18 FlipU (same as TaState.clamp_v/clamp_u/flip_v/flip_u; the old
@@ -226,8 +227,7 @@ static void apply_tex_params(RTexEntry *e, uint32_t tsp)
     if (e->minf != minf) {
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, minf);
         e->minf = minf;
-        vita_gl_perf.tex_params++;
-        pf.tex_param++;
+        R2_TELEMETRY(vita_gl_perf.tex_params++; pf.tex_param++);
         if (e->levels > 1) {
             SceGxmTexture *gxm_tex = vglGetGxmTexture(GL_TEXTURE_2D);
             if (gxm_tex) {
@@ -236,9 +236,9 @@ static void apply_tex_params(RTexEntry *e, uint32_t tsp)
             }
         }
     }
-    if (e->magf != magf) { glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, magf); e->magf = magf; vita_gl_perf.tex_params++; pf.tex_param++; }
-    if (e->wrap_s != ws) { glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, ws); e->wrap_s = ws; vita_gl_perf.tex_params++; pf.tex_param++; }
-    if (e->wrap_t != wt) { glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, wt); e->wrap_t = wt; vita_gl_perf.tex_params++; pf.tex_param++; }
+    if (e->magf != magf) { glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, magf); e->magf = magf; R2_TELEMETRY(vita_gl_perf.tex_params++; pf.tex_param++); }
+    if (e->wrap_s != ws) { glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, ws); e->wrap_s = ws; R2_TELEMETRY(vita_gl_perf.tex_params++; pf.tex_param++); }
+    if (e->wrap_t != wt) { glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, wt); e->wrap_t = wt; R2_TELEMETRY(vita_gl_perf.tex_params++; pf.tex_param++); }
 }
 
 /* GUEST: decode the texture of (tcw, tsp) from VRAM into a fresh pixel buffer (the render side uploads and frees it).  Returns the buffer or NULL.
@@ -402,7 +402,7 @@ static int guest_texture_slot(RenderJob *j, uint32_t tcw, uint32_t tsp_full)
         if (e->tcw == tcw && e->tsp == tsp) {
             int sl = (int)(e - s_gtex);
             if (!entry_valid(e)) {
-                s_tex_redecodes++;
+                R2_TELEMETRY(s_tex_redecodes++);
                 int w, hh; uint8_t fmt, hd_levels = 0; void *px = decode_texture(tcw, tsp, &w, &hh, &fmt, &hd_levels);
                 if (!px) { TexOp *op = job_op(j); op->slot = (uint16_t)sl; op->reset = 1; op->pix = NULL; op->w = op->h = op->levels = op->fmt = 0; memset(e, 0, sizeof *e); return s_hd_pending ? -2 : -1; }
                 hle_texstamp_set(&e->stamp, tcw, tsp); mark_hd_pending(e); e->dec_frame = (int)s_gframe_no; e->chk_frame = (int)s_gframe_no;
@@ -418,7 +418,7 @@ static int guest_texture_slot(RenderJob *j, uint32_t tcw, uint32_t tsp_full)
         memset(slot, 0, sizeof *slot);
     }
     int sl = (int)(slot - s_gtex);
-    s_tex_misses++;
+    R2_TELEMETRY(s_tex_misses++);
     memset(slot, 0, sizeof *slot);
     slot->tcw = tcw; slot->tsp = tsp;
     int w, hh; uint8_t fmt, hd_levels = 0; void *px = decode_texture(tcw, tsp, &w, &hh, &fmt, &hd_levels);
@@ -493,7 +493,7 @@ static void render_exec_ops(RenderJob *j)
                     total_sz = (uint32_t)lvl_sz;
                 }
                 if (old_gm) HD_GPU_FREE(old_gm);   /* the previous chain is no longer referenced by this texture */
-                vita_gl_perf.tex_uploads++; pf.tex_up++; pf.tex_bytes += total_sz;
+                R2_TELEMETRY(vita_gl_perf.tex_uploads++; pf.tex_up++; pf.tex_bytes += total_sz);
                 e->levels = upload_levels;
 #if R2_PERF
                 g_perf.tex_uploads++; g_perf.tex_bytes += (uint64_t)total_sz;
@@ -537,7 +537,7 @@ static void render_exec_ops(RenderJob *j)
                     total_sz = (uint32_t)lvl_sz;
                 }
                 if (old_gm) HD_GPU_FREE(old_gm);   /* the previous chain is no longer referenced by this texture */
-                vita_gl_perf.tex_uploads++; pf.tex_up++; pf.tex_bytes += total_sz;
+                R2_TELEMETRY(vita_gl_perf.tex_uploads++; pf.tex_up++; pf.tex_bytes += total_sz);
                 e->levels = upload_levels;
 #if R2_PERF
                 g_perf.tex_uploads++; g_perf.tex_bytes += (uint64_t)total_sz;
@@ -563,7 +563,7 @@ static void render_exec_ops(RenderJob *j)
                     ifmt = GL_RGBA; format = GL_RGBA; type = GL_UNSIGNED_BYTE; bpp = 4;
                 }
                 glTexImage2D(GL_TEXTURE_2D, 0, ifmt, op->w, op->h, 0, format, type, op->pix);
-                vita_gl_perf.tex_uploads++; pf.tex_up++; pf.tex_bytes += (uint32_t)op->w * op->h * bpp;
+                R2_TELEMETRY(vita_gl_perf.tex_uploads++; pf.tex_up++; pf.tex_bytes += (uint32_t)op->w * op->h * bpp);
                 e->levels = op->levels;
                 if (op->levels > 1) {
                     glGenerateMipmap(GL_TEXTURE_2D);   /* the PVR mip levels are box-filtered versions of level 0 in the source files */
@@ -733,14 +733,14 @@ static void debug_capture_poll(void)
  * ---------------------------------------------------------------------------- */
 static struct { int depth_test, depth_func, depth_mask, blend, bsrc, bdst, alpha_test, alpha_ref, tex2d, env; const void *colptr; int colstride; } gc;
 static void gc_reset(void) { memset(&gc, 0xFF, sizeof gc); gc.colptr = (const void *)(uintptr_t)~(uintptr_t)0; }
-#define GC_SET(field, val, call) do { int _v = (int)(val); if (gc.field != _v) { gc.field = _v; call; vita_gl_perf.state_calls++; pf.st_##field++; } else vita_gl_perf.state_skipped++; } while (0)
+#define GC_SET(field, val, call) do { int _v = (int)(val); if (gc.field != _v) { gc.field = _v; call; R2_TELEMETRY(vita_gl_perf.state_calls++; pf.st_##field++;) } else R2_TELEMETRY(vita_gl_perf.state_skipped++); } while (0)
 static inline void gc_depth_test(int on) { GC_SET(depth_test, on, if (on) glEnable(GL_DEPTH_TEST); else glDisable(GL_DEPTH_TEST)); }
 static inline void gc_depth_func(GLenum f) { GC_SET(depth_func, f, glDepthFunc(f)); }
 static inline void gc_depth_mask(int m) { GC_SET(depth_mask, m, glDepthMask(m ? GL_TRUE : GL_FALSE)); }
 static inline void gc_blend(int on) { GC_SET(blend, on, if (on) glEnable(GL_BLEND); else glDisable(GL_BLEND)); }
 static inline void gc_blend_func(GLenum s, GLenum d)
 {
-    if (gc.bsrc != (int)s || gc.bdst != (int)d) { gc.bsrc = (int)s; gc.bdst = (int)d; glBlendFunc(s, d); vita_gl_perf.state_calls++; pf.st_blendfunc++; } else vita_gl_perf.state_skipped++;
+    if (gc.bsrc != (int)s || gc.bdst != (int)d) { gc.bsrc = (int)s; gc.bdst = (int)d; glBlendFunc(s, d); R2_TELEMETRY(vita_gl_perf.state_calls++; pf.st_blendfunc++;) } else R2_TELEMETRY(vita_gl_perf.state_skipped++);
 }
 static inline void gc_alpha_test(int on) { GC_SET(alpha_test, on, if (on) glEnable(GL_ALPHA_TEST); else glDisable(GL_ALPHA_TEST)); }
 static inline void gc_alpha_ref(int ref255) { GC_SET(alpha_ref, ref255, glAlphaFunc(GL_GEQUAL, (float)ref255 / 255.0f)); }
@@ -748,7 +748,7 @@ static inline void gc_tex2d(int on) { GC_SET(tex2d, on, if (on) glEnable(GL_TEXT
 static inline void gc_texenv(GLint m) { GC_SET(env, m, glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, m)); }
 static inline void gc_color_ptr(const void *p, int stride)
 {
-    if (gc.colptr != p || gc.colstride != stride) { gc.colptr = p; gc.colstride = stride; glColorPointer(4, GL_FLOAT, stride, p); vita_gl_perf.state_calls++; pf.st_colptr++; } else vita_gl_perf.state_skipped++;
+    if (gc.colptr != p || gc.colstride != stride) { gc.colptr = p; gc.colstride = stride; glColorPointer(4, GL_FLOAT, stride, p); R2_TELEMETRY(vita_gl_perf.state_calls++; pf.st_colptr++;) } else R2_TELEMETRY(vita_gl_perf.state_skipped++);
 }
 
 static TaClipVertex *s_cv = NULL;
@@ -781,7 +781,7 @@ typedef struct FogJob { uint32_t first, count; GLuint tex_id; uint8_t textured, 
 static int s_fog_defer = -1;                      /* run-time switch NO_FOG_DEFER (host: env R2_NO_FOG_DEFER): draw every fog pass right after its batch like before */
 static void fog_pass_draw(int *st_cur, const FogJob *fj, uint32_t fog_ram, float fog_r, float fog_g, float fog_b, const TaGlVertex *gv)
 {
-    if (*st_cur) { glDisable(GL_STENCIL_TEST); *st_cur = 0; vita_gl_perf.state_calls++; pf.st_stencil++; }
+    if (*st_cur) { glDisable(GL_STENCIL_TEST); *st_cur = 0; R2_TELEMETRY(vita_gl_perf.state_calls++; pf.st_stencil++); }
     if (fj->textured) {
         static uint32_t s_envcol_key = 0xFFFFFFFFu;
         gc_tex2d(1); bind_tex(fj->tex_id);
@@ -797,7 +797,7 @@ static void fog_pass_draw(int *st_cur, const FogJob *fj, uint32_t fog_ram, float
     gc_depth_func(gc.depth_func == (int)GL_ALWAYS ? GL_ALWAYS : GL_GEQUAL); gc_depth_mask(0);
     gc_color_ptr(s_fc, FC_STRIDE);
     glDrawArrays(GL_TRIANGLES, fj->first, fj->count);
-    vita_gl_perf.fog_draws++; vita_gl_perf.verts += fj->count; pf.fog_draws++; pf.draws++; pf.verts += fj->count;
+    R2_TELEMETRY(vita_gl_perf.fog_draws++; vita_gl_perf.verts += fj->count; pf.fog_draws++; pf.draws++; pf.verts += fj->count);
 #if R2_PERF || R2_PF
     {   const float ar = perf_area(&gv[fj->first], fj->count); pf.area_fog += ar;
 #if R2_PERF
@@ -845,7 +845,7 @@ static void draw_shadow_volumes(const TaFrame *frame, float cut, const TaClipVer
     glVertexPointer(3, GL_FLOAT, sizeof(TaClipVertex), &s_mv[0].px);
     glTexCoordPointer(2, GL_FLOAT, sizeof(TaClipVertex), &s_mv[0].u);
     glColorPointer(4, GL_FLOAT, sizeof(TaClipVertex), &s_mv[0].r);
-    glDrawArrays(GL_TRIANGLES, 0, nv); pf.draws++; pf.verts += nv;
+    glDrawArrays(GL_TRIANGLES, 0, nv); R2_TELEMETRY(pf.draws++; pf.verts += nv);
 
     /* darken receivers inside the volume: full-viewport black quad with alpha 1 - scale */
     float a = 1.0f - (float)(frame->shad_scale & 255u) / 256.0f;
@@ -861,7 +861,7 @@ static void draw_shadow_volumes(const TaFrame *frame, float cut, const TaClipVer
     glVertexPointer(3, GL_FLOAT, sizeof(TaClipVertex), &q[0].px);
     glTexCoordPointer(2, GL_FLOAT, sizeof(TaClipVertex), &q[0].u);
     glColorPointer(4, GL_FLOAT, sizeof(TaClipVertex), &q[0].r);
-    glDrawArrays(GL_TRIANGLES, 0, 6); pf.draws++; pf.verts += 6;
+    glDrawArrays(GL_TRIANGLES, 0, 6); R2_TELEMETRY(pf.draws++; pf.verts += 6);
 
     /* restore */
     float proj[16]; ta_gl_projection(cut, proj);
@@ -877,8 +877,10 @@ static void draw_shadow_volumes(const TaFrame *frame, float cut, const TaClipVer
 static uint64_t s_t_swap_end; static int s_t_swap_end_prev_valid; static uint64_t s_t_present_end;
 #endif
 static void render_job_exec(RenderJob *job);
+#ifndef R2_MIN_TELEMETRY
 #define PH(a, b) ((unsigned long long)((a) > (b) ? (a) - (b) : 0))
 static void rt_log(const char *ln) { if (r2_perf_sink) r2_perf_sink(ln); else { fputs(ln, stderr); fputc(10, stderr); } }
+#endif
 /* ----------------------------------------------------------------------------
  * [pf] once-per-second frame profile (R2_PF, default = R2_PERF; render thread; ~3 clock reads per frame + plain counter increments).
  * Timing split per frame: game-thread hand-off period / blocked time, render-thread CPU (job start .. just before swap, incl. deferred TA parse), optional GPU wait, swap/vsync wait, render-thread
@@ -985,7 +987,9 @@ static void pf_flush(uint64_t now)
 /* render thread, after the swap: t_a = timestamp before glFinish/swap, gpu_us = glFinish wait (0 unless R2_PF_GPU), swap_us = vglSwapBuffers, t_end = after the swap */
 extern uint32_t r2_perf_dbg[4], r2_perf_post_dbg[4] __attribute__((weak));
 static uint64_t s_dbg_vgl_us, s_dbg_rep_us;     /* render thread: vglSwapBuffers alone / r2_perf_report alone, of the job just finished ([rstall]) */
-static uint64_t s_ph_wait;                       /* render thread: time the loop waited for this job (defined below as a tentative definition too) */
+#ifndef R2_MIN_TELEMETRY
+static uint64_t s_ph_wait;
+#endif
 static void pf_end(uint64_t t_a, uint64_t gpu_us, uint64_t swap_us, uint64_t t_end)
 {
     if (s_pf_on <= 0) return;
@@ -1025,15 +1029,21 @@ static void pf_end(uint64_t t_a, uint64_t gpu_us, uint64_t swap_us, uint64_t t_e
     if (t_end - s_pf_win0 >= 1000000u) pf_flush(t_end);
 }
 #else
+#ifdef R2_MIN_TELEMETRY
+#define pf_begin() ((void)0)
+#else
 #define pf_begin() memset(&pf, 0, sizeof pf)
+#endif
 #define pf_slow_begin(now) ((void)0)
 #define pf_slow_attach(j) ((void)0)
 #define pf_slow_take(j) ((void)0)
 #define pf_guest_handoff(now, blocked) ((void)0)
 #endif
 /* per-phase timestamps of the frame being rendered (render thread; logged for the first RT_PHASE_FRAMES frames: where do the 2.9 s of the first real frame go?) */
+#ifndef R2_MIN_TELEMETRY
 #define RT_PHASE_FRAMES 8
 static struct { uint64_t t0, ops, build, clear0, clear1, draw0, first_draw0, first_draw1, draws_end, end; unsigned ndraw_slow; } s_ph;
+#endif
 static void vita_gl_render_frame_impl(RenderJob *job)
 {
     const TaFrame *frame_in = job->frame;
@@ -1060,11 +1070,17 @@ static void vita_gl_render_frame_impl(RenderJob *job)
 #if R2_PERF
     uint64_t t_b0 = r2_now_us();
 #endif
+#ifndef R2_MIN_TELEMETRY
     s_ph.t0 = r2_now_us();
+#endif
     render_exec_ops(job);                             /* texture creation / upload of this frame (decoded on the guest thread) */
+#ifndef R2_MIN_TELEMETRY
     s_ph.ops = r2_now_us();
+#endif
     if (ta_build_gl_reuse(frame, &gl, &opts) != 0) return;
+#ifndef R2_MIN_TELEMETRY
     static int s_dbg_once; if (!s_dbg_once) { s_dbg_once = 1; gl_logf("[vita] vita_gl_render build marker: " __DATE__ " " __TIME__ " sort+nozwrite-trans v5 perf-gl"); }
+#endif
     if (gl.nverts == 0 || gl.nbatches == 0) return;
 
     if (s_cv_cap < gl.nverts) {
@@ -1075,7 +1091,9 @@ static void vita_gl_render_frame_impl(RenderJob *job)
     }
     float cut = 1.0f;
     ta_gl_make_clip(gl.verts, gl.nverts, cut, s_cv);
+#ifndef R2_MIN_TELEMETRY
     s_ph.build = r2_now_us();
+#endif
 #if R2_PERF
     g_perf.t_build += r2_now_us() - t_b0; g_perf.strips += frame->nstrips; g_perf.tris += gl.nverts / 3;
 #endif
@@ -1086,7 +1104,7 @@ static void vita_gl_render_frame_impl(RenderJob *job)
     const uint32_t fog_den = s_nofog ? 0u : PVR_REGJ(job, 0x005F80B8u), fog_ram = PVR_REGJ(job, 0x005F80B0u);
     const float fog_den_scale = fog_den ? ta_fog_density_scale(fog_den) : 0.0f;
     const float fog_r = ((fog_ram >> 16) & 255) / 255.0f, fog_g = ((fog_ram >> 8) & 255) / 255.0f, fog_b = (fog_ram & 255) / 255.0f;
-    vita_gl_perf.frames++; vita_gl_perf.batches += gl.nbatches; pf.batches = gl.nbatches;
+    R2_TELEMETRY(vita_gl_perf.frames++; vita_gl_perf.batches += gl.nbatches; pf.batches = gl.nbatches);
     gc_reset();
     if (s_fog_defer < 0) s_fog_defer = !hle_switch("NO_FOG_DEFER");
 
@@ -1112,7 +1130,9 @@ static void vita_gl_render_frame_impl(RenderJob *job)
 #define R2_BG_BLACK 0
 #endif
         if (have_bg) { static int once; if (!once) { once = 1; gl_logf("[vita] ISP_BACKGND plane colour a=%.2f r=%.2f g=%.2f b=%.2f isp=%08x tsp=%08x tcw=%08x", bg[0][0], bg[0][1], bg[0][2], bg[0][3], (unsigned)bisp, (unsigned)btsp, (unsigned)btcw); } }
+#ifndef R2_MIN_TELEMETRY
         s_ph.clear0 = r2_now_us();
+#endif
         if (wide) {
             if (have_bg && !R2_BG_BLACK) glClearColor(bg[0][1], bg[0][2], bg[0][3], 1.0f); else glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
             glClear(clear_bits);
@@ -1126,7 +1146,9 @@ static void vita_gl_render_frame_impl(RenderJob *job)
             }
         }
     }
+#ifndef R2_MIN_TELEMETRY
     s_ph.clear1 = r2_now_us();
+#endif
     glEnable(GL_SCISSOR_TEST);
     glScissor(vp_x, 0, vp_w, SCREEN_H);
 
@@ -1157,7 +1179,9 @@ static void vita_gl_render_frame_impl(RenderJob *job)
     uint32_t pt_ref = PVR_REGJ(job, 0x005F811Cu) & 255;     /* PT_ALPHA_REF; 0 (never written) -> alpha > 0 */
     const int trans_sorted = !(PVR_REGJ(job, 0x005F8098u) & 1);   /* ISP_FEED_CFG bit0 = 0: translucent list is depth-sorted */
 
+#ifndef R2_MIN_TELEMETRY
     s_ph.draw0 = r2_now_us(); s_ph.first_draw0 = s_ph.first_draw1 = 0;
+#endif
     /* Draw order: opaque, punch-through, translucent (submission order inside a list). */
     static const int s_draw_lists[3] = { TA_L_OPAQUE, TA_L_PUNCH, TA_L_TRANS };
     for (int li = 0; li < 3; li++) {
@@ -1290,8 +1314,8 @@ static void vita_gl_render_frame_impl(RenderJob *job)
                         glStencilMask(0x80); glStencilFunc(GL_ALWAYS, want == 2 ? 0x80 : 0x00, 0x80); glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
                     }
                     st_cur = want;
-                    vita_gl_perf.state_calls++; pf.st_stencil++;
-                } else vita_gl_perf.state_skipped++;
+                    R2_TELEMETRY(vita_gl_perf.state_calls++; pf.st_stencil++);
+                } else R2_TELEMETRY(vita_gl_perf.state_skipped++);
             }
 
             GLuint tex_id = 0;
@@ -1326,9 +1350,13 @@ static void vita_gl_render_frame_impl(RenderJob *job)
                 }
                 if (amax > 1.0f / 255.0f) { gc_color_ptr(s_fc, FC_STRIDE); pre_fogged = 1; }
             }
+#ifndef R2_MIN_TELEMETRY
             uint64_t td0 = r2_now_us();
+#endif
             glDrawArrays(GL_TRIANGLES, batch->first, total_batch_count);
+#ifndef R2_MIN_TELEMETRY
             if (!s_ph.first_draw1) { s_ph.first_draw0 = td0; s_ph.first_draw1 = r2_now_us(); }
+#endif
 #if R2_PERF
             {   /* first-use cost detector: a single draw call that takes > 5 ms is (almost certainly) vitaGL creating a shader / fragment program for a state combination it had not seen (task 3, notes_render_thread.md) */
                 uint64_t dt = r2_now_us() - td0; static int s_slow_logged;
@@ -1340,7 +1368,7 @@ static void vita_gl_render_frame_impl(RenderJob *job)
                 }
             }
 #endif
-            vita_gl_perf.draws++; vita_gl_perf.verts += total_batch_count; pf.draws++; pf.verts += total_batch_count;
+            R2_TELEMETRY(vita_gl_perf.draws++; vita_gl_perf.verts += total_batch_count; pf.draws++; pf.verts += total_batch_count);
 #if R2_PERF || R2_PF
             {   const float ar = perf_area(&gl.verts[batch->first], total_batch_count);
                 if (list_id == TA_L_TRANS) pf.area_trans += ar; else if (list_id == TA_L_PUNCH) pf.area_punch += ar; else pf.area_opq += ar;
@@ -1384,7 +1412,9 @@ static void vita_gl_render_frame_impl(RenderJob *job)
         }
     }
 
+#ifndef R2_MIN_TELEMETRY
     s_ph.draws_end = r2_now_us();
+#endif
     glDisableClientState(GL_TEXTURE_COORD_ARRAY);
     glDisableClientState(GL_COLOR_ARRAY);
     glDisableClientState(GL_VERTEX_ARRAY);
@@ -1487,8 +1517,16 @@ static void gl_warmup(void)
     if (wu) { FILE *f = fopen("ux0:data/rayman2/NO_WARMUP", "rb"); if (f) { fclose(f); wu = 0; } }
     if (!wu) return;
 #endif
+#ifndef R2_MIN_TELEMETRY
     uint64_t t0 = r2_now_us();
-    if (!(wu & 31)) { warm_clear(); glFinish(); gl_logf("[vita] GL warm-up: first glClear in %llu ms", (unsigned long long)((r2_now_us() - t0) / 1000)); return; }
+#endif
+    if (!(wu & 31)) {
+        warm_clear(); glFinish();
+#ifndef R2_MIN_TELEMETRY
+        gl_logf("[vita] GL warm-up: first glClear in %llu ms", (unsigned long long)((r2_now_us() - t0) / 1000));
+#endif
+        return;
+    }
     static TaClipVertex v[3] = { { -1.f, -1.f, 0.5f, 0.f, 0.f, 1.f, 1.f, 1.f, 1.f }, { 1.f, -1.f, 0.5f, 1.f, 0.f, 1.f, 1.f, 1.f, 1.f }, { 0.f, 1.f, 0.5f, 0.5f, 1.f, 1.f, 1.f, 1.f, 1.f } };
     GLuint tex = 0; static const uint32_t px[4] = { 0xFF8080FFu, 0xFFFFFFFFu, 0x80FFFFFFu, 0xFF000000u };
     glGenTextures(1, &tex); glBindTexture(GL_TEXTURE_2D, tex); s_cur_tex = tex;
@@ -1503,7 +1541,7 @@ static void gl_warmup(void)
     glEnableClientState(GL_VERTEX_ARRAY); glEnableClientState(GL_COLOR_ARRAY); glEnableClientState(GL_TEXTURE_COORD_ARRAY);
     static const GLint envs[4] = { GL_REPLACE, GL_MODULATE, GL_DECAL, GL_BLEND };
     unsigned draws = 0;
-#define WARM_DRAW(texmode)  do { if ((texmode) < 0) gc_tex2d(0); else { gc_tex2d(1); gc_texenv(envs[texmode]); } glDrawArrays(GL_TRIANGLES, 0, 3); draws++; } while (0)
+#define WARM_DRAW(texmode)  do { if ((texmode) < 0) gc_tex2d(0); else { gc_tex2d(1); gc_texenv(envs[texmode]); } glDrawArrays(GL_TRIANGLES, 0, 3); R2_TELEMETRY(draws++); } while (0)
     if (wu & 1) for (int alpha = 0; alpha < 2; alpha++) {                       /* opaque (alpha 0) and punch-through (alpha test GEQUAL), blend off */
         gc_blend(0); gc_alpha_test(alpha); if (alpha) gc_alpha_ref(128);
         for (int m = -1; m < 3; m++) WARM_DRAW(m);
@@ -1529,10 +1567,10 @@ static void gl_warmup(void)
     gc_blend(0);                                                     /* shadow volumes: colour mask off, then the darkening quad (blend SRC_ALPHA/ONE_MINUS_SRC_ALPHA, stencil) */
     gc_tex2d(0);
     glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE); glEnable(GL_STENCIL_TEST); glStencilMask(0x01); glStencilFunc(GL_ALWAYS, 0, 0); glStencilOp(GL_KEEP, GL_KEEP, GL_INVERT);
-    glDrawArrays(GL_TRIANGLES, 0, 3); draws++;
+    glDrawArrays(GL_TRIANGLES, 0, 3); R2_TELEMETRY(draws++);
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE); glStencilMask(0); glStencilFunc(GL_EQUAL, 0x81, 0x81); glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
     gc_blend(1); gc_blend_func(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-    glDrawArrays(GL_TRIANGLES, 0, 3); draws++;
+    glDrawArrays(GL_TRIANGLES, 0, 3); R2_TELEMETRY(draws++);
     glDisable(GL_STENCIL_TEST); glStencilMask(0xFF);
     }
     gc_blend(0); gc_tex2d(0);
@@ -1543,15 +1581,23 @@ static void gl_warmup(void)
     if (wu & 32) warm_clear();
     if (wu & 16) glFinish();
 #undef WARM_DRAW
+#ifndef R2_MIN_TELEMETRY
     gl_logf("[vita] GL warm-up: %u draws in %llu ms (first-use shader / fragment-program creation, see notes_render_thread.md)", draws, (unsigned long long)((r2_now_us() - t0) / 1000));
+#endif
 }
 static void gl_start(void)
 {
+#ifndef R2_MIN_TELEMETRY
     uint64_t t0 = r2_now_us();
+#endif
     gl_init_context();
+#ifndef R2_MIN_TELEMETRY
     uint64_t t1 = r2_now_us();
+#endif
     gl_warmup();
+#ifndef R2_MIN_TELEMETRY
     { char ln[200]; snprintf(ln, sizeof ln, "[perf] GL start: vglInitExtended + state %llu ms, warm-up (mask %d) %llu ms", (unsigned long long)((t1 - t0) / 1000), R2_GL_WARMUP, (unsigned long long)((r2_now_us() - t1) / 1000)); rt_log(ln); }
+#endif
 }
 
 /* ----------------------------------------------------------------------------
@@ -1570,7 +1616,9 @@ void vita_gl_set_pending_native(void *job) { s_pending_native = job; }
 static RenderJob *prepare_job(TaFrame *frame, TaRaw *raw, uint32_t shad)
 {
     RenderJob *j = &s_jobs[s_job_next];
+#ifndef R2_MIN_TELEMETRY
     uint64_t t0 = r2_now_us();
+#endif
     s_gframe_no++;
     j->is_fb = 0; j->fb_off = 0; j->is_cap = 0;
     j->frame = frame; j->raw = raw; j->shad_scale = shad; j->nops = 0; j->nrefs = 0;
@@ -1581,7 +1629,10 @@ static RenderJob *prepare_job(TaFrame *frame, TaRaw *raw, uint32_t shad)
 #endif
 #ifdef R2_NATIVE_GFX
     if (j->native) {      /* pure native frame: no PVR register snapshot, no background plane, and above all no TA texture validation / decode / upload (the native texture store is the only one) */
-        j->have_bg = 0; j->wide = hle_ta_wide_active(); j->fpmode = fp_get(); j->t_prep_us = r2_now_us() - t0;
+        j->have_bg = 0; j->wide = hle_ta_wide_active(); j->fpmode = fp_get();
+#ifndef R2_MIN_TELEMETRY
+        j->t_prep_us = r2_now_us() - t0;
+#endif
         return j;
     }
 #endif
@@ -1612,7 +1663,9 @@ static RenderJob *prepare_job(TaFrame *frame, TaRaw *raw, uint32_t shad)
         if (j->nrefs == j->caprefs) { j->caprefs = j->caprefs ? j->caprefs * 2 : 64; j->refs = (TexRef *)realloc(j->refs, j->caprefs * sizeof(TexRef)); }
         TexRef *r = &j->refs[j->nrefs++]; r->tcw = tcw; r->tsp = tsp; r->slot = guest_texture_slot(j, tcw, tsp_full);
     }
+#ifndef R2_MIN_TELEMETRY
     j->t_prep_us = r2_now_us() - t0;
+#endif
 #if R2_PERF
     g_perf.t_prep += j->t_prep_us;
 #endif
@@ -1665,7 +1718,7 @@ static void render_job_exec(RenderJob *j)
     if (j->is_cap) { capture_front_to_scene(j->wide); if (fp_saved != j->fpmode) fp_set(fp_saved); return; }
     if (j->is_fb) {
         s_frame_no++;
-        vita_gl_perf.frames++;
+        R2_TELEMETRY(vita_gl_perf.frames++);
         static GLuint s_fb_tex = 0;
         if (!s_fb_tex) {
             glGenTextures(1, &s_fb_tex);
@@ -1679,7 +1732,7 @@ static void render_job_exec(RenderJob *j)
         }
         s_cur_tex = s_fb_tex;
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, 640, 480, 0, GL_RGB, GL_UNSIGNED_SHORT_5_6_5, hle_fbshadow_ptr() + (j->fb_off & 0x7FFFFF));
-        pf.tex_up++; pf.tex_bytes += 640 * 480 * 2;
+        R2_TELEMETRY(pf.tex_up++; pf.tex_bytes += 640 * 480 * 2);
 
         int wide = hle_ta_wide_active();
         if (!wide) {
@@ -1720,7 +1773,7 @@ static void render_job_exec(RenderJob *j)
         glVertexPointer(3, GL_FLOAT, sizeof(TaClipVertex), &qv[0].px);
         glTexCoordPointer(2, GL_FLOAT, sizeof(TaClipVertex), &qv[0].u);
         glColorPointer(4, GL_FLOAT, sizeof(TaClipVertex), &qv[0].r);
-        glDrawArrays(GL_TRIANGLES, 0, 6); pf.draws++; pf.verts += 6;
+        glDrawArrays(GL_TRIANGLES, 0, 6); R2_TELEMETRY(pf.draws++; pf.verts += 6);
         glDisableClientState(GL_TEXTURE_COORD_ARRAY);
         glDisableClientState(GL_COLOR_ARRAY);
         glDisableClientState(GL_VERTEX_ARRAY);
@@ -1734,7 +1787,7 @@ static void render_job_exec(RenderJob *j)
     }
 #ifdef R2_NATIVE_GFX
     if (j->native) {      /* pure native: the native renderer draws this frame (or a clear frame); no TA texture ops, no TA strips */
-        s_frame_no++; vita_gl_perf.frames++;
+        s_frame_no++; R2_TELEMETRY(vita_gl_perf.frames++);
         gc_reset();
         native_hook_render(j->native); j->native = NULL;
         s_cur_tex = (GLuint)-1; gc_reset();
@@ -1786,18 +1839,24 @@ static void rt_stress_delay(void) { static __thread unsigned r = 12345; r = r * 
 #define rt_stress_delay() ((void)0)
 #endif
 
+#ifndef R2_MIN_TELEMETRY
 static uint64_t s_ph_wait;
+#endif
 static void render_thread_loop(void)
 {
     /* vglInit and the warm-up run here while the game thread is already loading (render_init does not wait): guest hand-offs queue up until this thread is ready */
     gl_start();
     for (;;) {
+#if R2_PERF || !defined(R2_MIN_TELEMETRY)
         uint64_t t0 = r2_now_us();
+#endif
         rsem_wait(&s_sem_job);
 #if R2_PERF
         g_perf.t_rt_idle += r2_now_us() - t0;
 #endif
+#ifndef R2_MIN_TELEMETRY
         s_ph_wait = r2_now_us() - t0;
+#endif
         RenderJob *j = s_ring[s_ring_tail]; s_ring_tail = (s_ring_tail + 1) % (RT_JOBS + 1);
         if (!j) break;                              /* shutdown marker */
         rt_stress_delay();
@@ -1825,8 +1884,11 @@ static void render_thread_loop(void)
         }
         render_job_exec(j);
         if (j->is_cap) { rsem_post(&s_sem_cap); rsem_post(&s_sem_free); continue; }      /* capture job: no swap (it would present the stale back buffer) */
+#ifndef R2_MIN_TELEMETRY
         uint64_t t_sw0 = r2_now_us();
+#endif
         render_swap();
+#ifndef R2_MIN_TELEMETRY
         if (s_frame_no <= RT_PHASE_FRAMES) {
             char ln[420]; uint64_t t_sw1 = r2_now_us();
             snprintf(ln, sizeof ln, "[perf] RT first frames #%d: waited for job %llu us | ops/uploads %llu | build+cut %llu | up to clear %llu | glClear %llu | setup %llu | draws %llu (first glDrawArrays %llu) | swap %llu | total %llu us (verts %u)",
@@ -1835,6 +1897,7 @@ static void render_thread_loop(void)
                      (unsigned long long)(t_sw1 - t_sw0), (unsigned long long)(t_sw1 - s_ph.t0), (unsigned)(j->frame ? j->frame->nverts : 0));
             rt_log(ln);
         }
+#endif
         ta_frame_free(j->frame); j->frame = NULL;
         rsem_post(&s_sem_free);
     }
@@ -1878,7 +1941,9 @@ void vita_gl_render_init(void)
 /* GUEST at STARTRENDER, threaded path: takes ownership of `frame`.  Blocks while R2_RT_DEPTH jobs are in flight (back-pressure). */
 void vita_gl_present_frame(TaFrame *frame)
 {
+#ifndef R2_MIN_TELEMETRY
     uint64_t now = r2_now_us();
+#endif
     pf_slow_begin(now);
 #if R2_PERF
     if (s_t_present_end) g_perf.t_guest += now - s_t_present_end;
@@ -1903,7 +1968,9 @@ void vita_gl_present_frame(TaFrame *frame)
 /* GUEST at STARTRENDER, deferred parse: takes ownership of the raw scene */
 void vita_gl_present_raw(TaRaw *raw, uint32_t shad_scale)
 {
+#ifndef R2_MIN_TELEMETRY
     uint64_t now = r2_now_us();
+#endif
     pf_slow_begin(now);
 #if R2_PERF
     if (s_t_present_end) g_perf.t_guest += now - s_t_present_end;

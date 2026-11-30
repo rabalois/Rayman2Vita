@@ -246,8 +246,9 @@ static void vita_input_callback(SH4Ctx *c) {
 #if !R2_NO_FILE_LOG
 static void perf_sink(const char *line) { vita_log_rt("%s", line); }
 #endif
+#ifndef R2_MIN_TELEMETRY
 static uint64_t acc_render, acc_swap, acc_ta, acc_ta_n;
-#ifdef R2_VITA_PROFILE
+#if defined(R2_VITA_PROFILE) && !defined(R2_MIN_TELEMETRY)
 /* make -f Makefile.vita PROFILE=1: hot-spot split via the linker (-Wl,--wrap): time spent in the GL submit and in the swap (vsync wait) per frame. */
 extern void __real_vita_gl_render_frame(const TaFrame *frame);
 extern void __real_vita_gl_swap(void);
@@ -261,9 +262,16 @@ void __wrap_vita_gl_swap(void) { uint64_t t = sceKernelGetProcessTimeWide(); __r
 
 /* frame timing: begin->end = guest scene build + TA parse inside kmBegin..kmRender; frame-to-frame = full period (vsynced render included) */
 static uint64_t t_begin, t_last_end, acc_build, acc_period; static unsigned acc_n;
-static void vita_frame_begin(SH4Ctx *c) { vita_update_input(); (void)c; t_begin = sceKernelGetProcessTimeWide(); }
+static void vita_frame_begin(SH4Ctx *c) {
+    vita_update_input();
+    (void)c;
+#ifndef R2_MIN_TELEMETRY
+    t_begin = sceKernelGetProcessTimeWide();
+#endif
+}
 static void vita_frame_end(SH4Ctx *c) {
     (void)c;
+#ifndef R2_MIN_TELEMETRY
     uint64_t now = sceKernelGetProcessTimeWide();
     acc_build += now - t_begin; if (t_last_end) acc_period += now - t_last_end; t_last_end = now;
     if (++acc_n == 300) {
@@ -287,7 +295,12 @@ static void vita_frame_end(SH4Ctx *c) {
             p0 = p; t0 = t;
         }
     }
+#endif
 }
+#else
+static void vita_frame_begin(SH4Ctx *c) { (void)c; vita_update_input(); }
+static void vita_frame_end(SH4Ctx *c) { (void)c; }
+#endif
 
 static int dir_exists(const char *path) {
     DIR *d = opendir(path);
@@ -346,10 +359,12 @@ static int game_main(void) {
     r2p_start();
 #endif
     vita_set_clocks();
+#ifndef R2_MIN_TELEMETRY
     {   /* real-hardware cost of one clock read (what the R2_PERF probes pay): 4000 back-to-back reads, logged once */
         uint64_t a = sceKernelGetProcessTimeWide(), sink = 0; for (int i = 0; i < 4000; i++) sink += sceKernelGetProcessTimeWide(); uint64_t b = sceKernelGetProcessTimeWide();
         vita_log("[vita] clock read cost: %.0f ns per sceKernelGetProcessTimeWide() call (%u us for 4000 reads%s)", (double)(b - a) * 1000.0 / 4001.0, (unsigned)(b - a), sink ? "" : " ");
     }
+#endif
     { extern const char r2_variant_name[], r2_variant_flags[]; vita_log("[vita] variant: %s | %s | game cpu mask 0x%x audio cpu mask 0x%x", r2_variant_name, r2_variant_flags, (unsigned)R2_GAME_CPU, (unsigned)R2_AUDIO_CPU); }   /* Makefile.vita VARIANT: pasted logs identify themselves */
 
     /* 1. Set controller sampling mode (with Vita3K fallback to standard analog mode) */
@@ -446,19 +461,26 @@ static int audio_thread(SceSize args, void *argp) {
     if (port < 0) { vita_log_aud("[vita] audio: sceAudioOutOpenPort failed 0x%08x", port); return 0; }
     static int16_t buf[2][1024 * 2] __attribute__((aligned(64)));
     int buf_idx = 0;
+#ifndef R2_MIN_TELEMETRY
     unsigned long blocks = 0; int peak = 0, gpeak = 0; uint32_t aud_win_max = 0;
     uint64_t last = sceKernelGetProcessTimeWide();
+#endif
 #ifdef R2_USE_VITADEBUGGER
     if (s_debugger_active) uvdb_register_thread("rayman2_audio");
 #endif
     vita_log_aud("[vita] audio thread running (port %d)", port);
     for (;;) {
         int16_t *cur_buf = buf[buf_idx];
+#ifndef R2_MIN_TELEMETRY
         { uint64_t tm0 = sceKernelGetProcessTimeWide(); snd_mix(cur_buf, 1024); uint32_t d = (uint32_t)(sceKernelGetProcessTimeWide() - tm0);
           g_perf.aud_us_tot += d; g_perf.aud_blocks++; if (d > aud_win_max) aud_win_max = d; }
         for (int i = 0; i < 2048; i++) { int v = cur_buf[i] < 0 ? -cur_buf[i] : cur_buf[i]; if (v > peak) peak = v; }
+#else
+        snd_mix(cur_buf, 1024);
+#endif
         sceAudioOutOutput(port, cur_buf);
         buf_idx ^= 1;
+#ifndef R2_MIN_TELEMETRY
         blocks++;
         uint64_t now = sceKernelGetProcessTimeWide();
         if (now - last >= 5000000) {
@@ -471,6 +493,7 @@ static int audio_thread(SceSize args, void *argp) {
             { static uint32_t last_note_seq; if (st.stream_note_seq != last_note_seq) { last_note_seq = st.stream_note_seq; vita_log_aud("[vita] audio stream hole: %s", st.stream_note); } }
             peak = 0; last = now;
         }
+#endif
     }
     return 0;
 }

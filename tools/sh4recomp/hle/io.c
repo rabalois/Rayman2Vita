@@ -74,6 +74,7 @@ int hle_io_stat_calls;      /* syscall counters (tests/diagnostics) */
 unsigned long hle_io_lookups, hle_io_misses;
 /* guest-thread synchronous file IO (open / pread / close of the fake GD-ROM handles, stat), read by perf.c: microseconds, calls, bytes */
 uint64_t hle_io_t_us, hle_io_calls, hle_io_bytes;
+#ifndef R2_MIN_TELEMETRY
 static inline uint64_t io_now_us(void) {
 #ifdef __vita__
     extern unsigned long long sceKernelGetProcessTimeWide(void); return sceKernelGetProcessTimeWide();
@@ -83,8 +84,13 @@ static inline uint64_t io_now_us(void) {
 }
 #define IO_T0() uint64_t io_t0_ = io_now_us(); int io_p_ = R2P_SET(4)
 #define IO_T1(bytes) do { R2P_RESTORE(io_p_); hle_io_t_us += io_now_us() - io_t0_; hle_io_calls++; hle_io_bytes += (bytes); } while (0)
+#else
+#define IO_T0() ((void)0)
+#define IO_T1(bytes) ((void)0)
+#endif
 
 /* per-guest-frame read ring for the [slow] hang breakdown (vita_gl_render.c): the first IO_NOTE_N distinct files read since the last reset, with bytes and the first sector. Guest thread only. */
+#ifndef R2_MIN_TELEMETRY
 #define IO_NOTE_N 3
 static struct { int reg; uint32_t sector, bytes; } g_note[IO_NOTE_N]; static int g_note_n; static unsigned g_note_more;
 static void io_note(int reg, uint32_t sector, uint32_t bytes) {
@@ -92,6 +98,10 @@ static void io_note(int reg, uint32_t sector, uint32_t bytes) {
     if (g_note_n < IO_NOTE_N) { g_note[g_note_n].reg = reg; g_note[g_note_n].sector = sector; g_note[g_note_n].bytes = bytes; g_note_n++; } else g_note_more++;
 }
 void hle_io_note_reset(void) { g_note_n = 0; g_note_more = 0; }
+#else
+#define io_note(reg, sector, bytes) ((void)0)
+void hle_io_note_reset(void) {}
+#endif
 
 static int is_sep(char ch) { return ch == '\\' || ch == '/'; }
 
@@ -132,7 +142,10 @@ static void idx_scan(int node, const char *path, int depth) {
     while ((e = readdir(d))) {
         if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
         char full[1024]; struct stat st; snprintf(full, sizeof full, "%s/%s", path, e->d_name);
-        hle_io_stat_calls++; if (stat(full, &st)) continue;                  /* follows symlinks; dangling ones are skipped */
+#ifndef R2_MIN_TELEMETRY
+        hle_io_stat_calls++;
+#endif
+        if (stat(full, &st)) continue;                                      /* follows symlinks; dangling ones are skipped */
         int dirf = S_ISDIR(st.st_mode) != 0;
         int id = idx_add(node, e->d_name, dirf ? 0 : (uint32_t)st.st_size, dirf);
         if (id >= 0 && dirf) idx_scan(id, full, depth + 1);
@@ -225,7 +238,11 @@ static void idx_build(void) {
             idx_alias(line, t); } fclose(f); }
     }
     idx_expand_dcz();
+#ifndef R2_MIN_TELEMETRY
     hle_log("[io] index of %s: %d entries (%d stat calls)", g_root, g_nidx, hle_io_stat_calls);
+#else
+    hle_log("[io] index of %s: %d entries", g_root, g_nidx);
+#endif
 }
 void hle_io_rescan(void) { g_idx_ready = 0; }
 
@@ -264,12 +281,22 @@ static void idx_hostpath(int n, char *out, size_t cap) {      /* real-case host 
 static int resolve_ex(const char *dir, const char *name, char *out, size_t cap, uint32_t *size, uint32_t *base) {
     if (base) *base = 0;
     if (!name || !*name) return -1;
+#ifndef R2_MIN_TELEMETRY
     hle_io_lookups++;
+#endif
     if (!g_idx_ready) idx_build();
     if (g_nidx < 1) return -1;
     int cur = 0;
-    if (dir) { cur = idx_walk(dir, 0); if (cur < 0) { hle_io_misses++; return -1; } }
-    cur = idx_walk(name, cur); if (cur < 0 || g_idx[cur].is_dir) { hle_io_misses++; return -1; }
+    if (dir) { cur = idx_walk(dir, 0); if (cur < 0) {
+#ifndef R2_MIN_TELEMETRY
+        hle_io_misses++;
+#endif
+        return -1; } }
+    cur = idx_walk(name, cur); if (cur < 0 || g_idx[cur].is_dir) {
+#ifndef R2_MIN_TELEMETRY
+        hle_io_misses++;
+#endif
+        return -1; }
     char p[1024]; idx_hostpath(cur, p, sizeof p);
     if (strlen(p) >= cap) return -1;
     strcpy(out, p); if (size) *size = g_idx[cur].child < -1 ? g_idx[-2 - g_idx[cur].child].size : g_idx[cur].size;
@@ -289,7 +316,11 @@ static int reg_find(const char *path, uint32_t size) {
 static uint32_t reg_size(const char *path) {          /* size from the index (path is a resolved host path); stat only as a fallback */
     size_t rl = strlen(g_root);
     if (g_idx_ready && !strncmp(path, g_root, rl) && path[rl] == '/') { int n = idx_find_path(path + rl + 1); if (n >= 0) return g_idx[n].size; }
-    struct stat st; hle_io_stat_calls++; IO_T0(); int sr_ = stat(path, &st); IO_T1(0); return sr_ ? 0 : (uint32_t)st.st_size; }
+    struct stat st;
+#ifndef R2_MIN_TELEMETRY
+    hle_io_stat_calls++;
+#endif
+    IO_T0(); int sr_ = stat(path, &st); IO_T1(0); return sr_ ? 0 : (uint32_t)st.st_size; }
 
 /* ---------------------------------------------------------------- fake gdFs handles */
 static uint32_t gd_addr(unsigned i) { return g_gd_base + i * HLE_IO_GD_STRIDE; }
@@ -381,6 +412,10 @@ static void gd_release_fd(GdEnt *g) {
 
 /* "name 12 KB @sector 345, name2 ..., +N more" for the files read since the last reset (basename of the host path); returns the length written */
 size_t hle_io_note_fmt(char *o, size_t cap) {
+#ifdef R2_MIN_TELEMETRY
+    if (cap) o[0] = 0;
+    return 0;
+#else
     size_t n = 0; if (cap) o[0] = 0;
     for (int i = 0; i < g_note_n && n + 1 < cap; i++) {
         const char *p = g_reg[g_note[i].reg].path, *b = strrchr(p, '/'); b = b ? b + 1 : p;
@@ -391,6 +426,7 @@ size_t hle_io_note_fmt(char *o, size_t cap) {
     }
     if (g_note_more && n + 1 < cap) { int w = snprintf(o + n, cap - n, ", +%u more reads", g_note_more); if (w > 0) n += (size_t)w; if (n >= cap) n = cap - 1; }
     return n;
+#endif
 }
 /* fad = disc fad (lba + 150); nsect = range length. Returns fake gd handle address or 0. */
 static uint32_t gd_open_range(uint32_t fad, int32_t nsect) {

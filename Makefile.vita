@@ -78,6 +78,8 @@ else ifeq ($(VARIANT),v9_prof)
 V_DEFS          := -DR2_PROF=1
 else ifeq ($(VARIANT),v10_lean)
 V_DEFS          := -DR2_PERF=0
+else ifeq ($(VARIANT),v11_mintelemetry)
+V_DEFS          := -DR2_MIN_TELEMETRY=1 -DR2_PERF=0 -DR2_PF=0
 else ifeq ($(VARIANT),v5_scale75)
 V_DEFS          := -DR2_INTERNAL_SCALE=75
 else
@@ -156,8 +158,12 @@ endif
 
 # PROFILE=1: per-frame split of GL submit / swap / TA SQ parse time in the [vita] log line (costs two timer reads per TA write).
 ifeq ($(PROFILE),1)
+ifneq ($(VARIANT),v11_mintelemetry)
 CFLAGS  += -DR2_VITA_PROFILE
 LDFLAGS += -Wl,--wrap,vita_gl_render_frame -Wl,--wrap,vita_gl_swap -Wl,--wrap,ta_ext_write32 -Wl,--wrap,sceClibMspaceRealloc
+else
+$(error PROFILE=1 is incompatible with VARIANT=v11_mintelemetry)
+endif
 endif
 
 LIBS            := -lvitaGL \
