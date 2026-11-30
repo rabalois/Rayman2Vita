@@ -91,6 +91,12 @@ contain `1ST_READ.BIN` or any game data. You copy those separately (section 5).
 (Without that flag the build packs `assets/dc/1ST_READ.BIN` into the VPK. Do not redistribute such a VPK.)
 
 For the lean build used for releases (no profiling instrumentation), add `VARIANT=v10_lean`.
+For a release build that also compiles out optional telemetry collection, use
+`VARIANT=v11_mintelemetry` (and a distinct `BUILD_DIR`); normal error and startup logs remain.
+
+VitaSDK's UVDB support is enabled by default (`DEBUGGER=1`); the runtime `DEBUGGER` and
+`DEBUGGER_BREAK` switches enter its software breakpoint (waiting for GDB on first hit).
+Use `DEBUGGER=0` to omit it.
 
 To build a single variant for performance experiments, see `tools/vita_variants.sh`.
 

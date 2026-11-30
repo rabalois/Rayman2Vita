@@ -15,7 +15,9 @@
 #include <stdio.h>
 
 volatile uint32_t hle_native_cut;
+#ifndef R2_MIN_TELEMETRY
 volatile uint32_t hle_native_cut_calls[8];      /* diagnostics: how many times each cut swallowed a call */
+#endif
 uint64_t hle_det_reads;                         /* host R2_DET_CLOCK: number of guest clock reads so far (test aid) */
 
 #define VA_DISTFADE_D 0x8C0C85E8u               /* distance-fade block D (float): the draw's per-object visibility test (f_8c0847f2 / f_8c08480e) writes it per object and leaves 0 behind */
@@ -41,16 +43,22 @@ static void h_cut_world(SH4Ctx *c) {
     if (m & 16u) { static unsigned long n; if (n++ % 100 == 0) fprintf(stderr, "[cut-measure] world call %lu: total clock reads %llu\n", n - 1, (unsigned long long)hle_det_reads); }
 #endif
     if (!(m & 1u)) { hle_orig(c, 0x8C05F4A0); return; }
+#ifndef R2_MIN_TELEMETRY
     hle_native_cut_calls[0]++;
+#endif
     ST32(VA_DISTFADE_D, 0);                     /* what the skipped draw leaves behind (cpa_light_dist_alpha reads it) */
 }
 static void h_cut_objdisp(SH4Ctx *c) {         /* f_8c038bec(r4 = ?, r5 = object, r6 = flags): the GLI object display (matrix setup + mesh submit loop) called by the IPO draw f_8c0ab4c6 and the actor draw f_8c05f7a0 */
     if (!(hle_native_cut & 128u)) { hle_orig(c, 0x8C038BEC); return; }
+#ifndef R2_MIN_TELEMETRY
     hle_native_cut_calls[2]++;
+#endif
 }
 static void h_cut_hudquad(SH4Ctx *c) {
     if (!(hle_native_cut & 2u)) { hle_orig(c, 0x8C07FC1A); return; }
+#ifndef R2_MIN_TELEMETRY
     hle_native_cut_calls[1]++;
+#endif
 }
 
 void hle_nativecut_init(void) {

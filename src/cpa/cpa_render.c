@@ -6,6 +6,12 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef R2_MIN_TELEMETRY
+#define CPA_STAT(expr) ((void)0)
+#else
+#define CPA_STAT(expr) do { expr; } while (0)
+#endif
+
 void cpa_render_opts_default(CpaRenderOpts *o) {
     memset(o, 0, sizeof *o);
     o->useVis = 1; o->useLighting = 1; o->useFade = 1; o->includeLayer2 = 1; o->includeSprites = 1; o->actorMode = 1; o->sortTranslucent = 1; o->mergeOpaque = 1;
@@ -129,17 +135,17 @@ const uint32_t *cpa_texstore_pixels(CpaTexStore *s, uint32_t va) {
                 e->h = (uint16_t)hd_h;
                 e->rgba = hd_px;
                 e->state = 1;
-                s->nDecoded++;
+                CPA_STAT(s->nDecoded++);
                 return e->rgba;
             }
         }
 
         size_t npx = (size_t)e->w * e->h; e->state = -1;
-        if (!npx || npx > (size_t)1024 * 1024) { s->nDecodeFail++; return NULL; }
+        if (!npx || npx > (size_t)1024 * 1024) { CPA_STAT(s->nDecodeFail++); return NULL; }
         uint32_t *p = (uint32_t *)malloc(npx * 4);
         if (!p) return NULL;
-        if (cpa_texbank_decode(e->bank, e->chunk, NULL, 0, p)) { free(p); s->nDecodeFail++; return NULL; }
-        cpa_tex_bleed(p, e->w, e->h); e->rgba = p; e->state = 1; s->nDecoded++;
+        if (cpa_texbank_decode(e->bank, e->chunk, NULL, 0, p)) { free(p); CPA_STAT(s->nDecodeFail++); return NULL; }
+        cpa_tex_bleed(p, e->w, e->h); e->rgba = p; e->state = 1; CPA_STAT(s->nDecoded++);
     }
     return e->rgba;
 }
@@ -234,7 +240,7 @@ static void classify_tex(const CpaImage *im, uint32_t texVa, uint8_t *pass, uint
     case CPA_ALPHA_ADDITIVE: *pass = CPA_PASS_TRANSLUCENT; *blend = CPA_BLEND_ADD;  *cullBack = 0; break;
     default:                 *pass = CPA_PASS_TRANSLUCENT; *blend = CPA_BLEND_ALPHA; *cullBack = 0; break;
     }
-    if (flagRule && flagsRead) { flag_class(fl, cutoutTrans, pass, blend, alphaTest, cullBack); (*nByFlags)++; }
+    if (flagRule && flagsRead) { flag_class(fl, cutoutTrans, pass, blend, alphaTest, cullBack); CPA_STAT((*nByFlags)++); }
 }
 
 /* ---------------- actors ---------------- */
@@ -254,11 +260,11 @@ static uint32_t actor_geo(Build *B, const CpaImage *im, uint32_t geo, const floa
     }
     for (uint32_t e = 0; e < ne; e++) {
         uint16_t et; uint32_t el, w[8]; int ok = 1;
-        if (!cpa_rd16(im, ptypes + 2 * e, &et) || !cpa_rd32(im, pelems + 4 * e, &el) || !cpa_is_ptr(im, el)) { (*skipped)++; continue; }
-        if (et != 1) { (*skipped)++; continue; }                                      /* type 3 (sprite) in a posed actor: not exported */
+        if (!cpa_rd16(im, ptypes + 2 * e, &et) || !cpa_rd32(im, pelems + 4 * e, &el) || !cpa_is_ptr(im, el)) { CPA_STAT((*skipped)++); continue; }
+        if (et != 1) { CPA_STAT((*skipped)++); continue; }                            /* type 3 (sprite) in a posed actor: not exported */
         for (int i = 0; i < 8; i++) ok &= cpa_rd32(im, el + 4u * i, &w[i]);
         uint32_t ntri = w[1] & 0xFFFF, nuv = w[1] >> 16;
-        if (!ok || !ntri || !cpa_is_ptr16(im, w[2]) || !cpa_is_ptr16(im, w[3]) || !cpa_is_ptr(im, w[5]) || !cpa_ptr(im, w[2], (size_t)ntri * 6) || !cpa_ptr(im, w[3], (size_t)ntri * 6) || !cpa_ptr(im, w[5], (size_t)nuv * 8)) { (*skipped)++; continue; }
+        if (!ok || !ntri || !cpa_is_ptr16(im, w[2]) || !cpa_is_ptr16(im, w[3]) || !cpa_is_ptr(im, w[5]) || !cpa_ptr(im, w[2], (size_t)ntri * 6) || !cpa_ptr(im, w[3], (size_t)ntri * 6) || !cpa_ptr(im, w[5], (size_t)nuv * 8)) { CPA_STAT((*skipped)++); continue; }
         uint32_t gm = w[0], vm = 0, tex = 0;                                           /* element[0] -> GameMaterial; GameMaterial[0] -> VisualMaterial; VM+0x4C -> texture struct */
         if (cpa_is_ptr(im, gm) && cpa_rd32(im, gm, &vm) && cpa_is_ptr(im, vm)) cpa_rd32(im, vm + 0x4C, &tex);
         if (!arena_reserve(B, ntri * 3)) break;
@@ -343,7 +349,7 @@ int cpa_render_build_frame(CpaRenderCtx *c, CpaRenderFrame *out, const CpaFrameI
         CpaVisOpts vo; cpa_vis_opts_default(&vo); if (in->drawMask) vo.mask = in->drawMask; vo.allowKind2 = in->allowKind2;
         haveVis = cpa_vis_predict(&vis, &S->img, &vi, &vo);
         if (haveVis) { haveCull = cpa_vis_cull_build(&cull, &vis, &c->tmap, S);
-            st->haveVis = 1; st->visSector = vis.sector; st->visNIpos = vis.nIpos;
+            CPA_STAT(st->haveVis = 1; st->visSector = vis.sector; st->visNIpos = vis.nIpos);
             drawnActors = (uint32_t *)malloc((vis.nDrawn + 1) * 4);
             if (drawnActors) { for (uint32_t i = 0; i < vis.nDrawn; i++) if (cpa_u32(&S->img, vis.drawn[i]) == CPA_SO_ACTOR) drawnActors[nDrawnActors++] = vis.drawn[i]; qsort(drawnActors, nDrawnActors, 4, cmp_u32); } }
     }
@@ -361,14 +367,14 @@ int cpa_render_build_frame(CpaRenderCtx *c, CpaRenderFrame *out, const CpaFrameI
             if (O->flagRule && it->texVa && it->texFlagsValid) {
                 uint8_t p, bl, at;
                 flag_class(it->texFlags, O->cutoutAsTranslucent, &p, &bl, &at, &r->cullBack);
-                if (!b->layer) { r->pass = p; r->blend = bl; r->alphaTest = at; B.nByFlags++; }
+                if (!b->layer) { r->pass = p; r->blend = bl; r->alphaTest = at; CPA_STAT(B.nByFlags++); }
             }
         }
         if (b->layer) { r->texVa = b->overlayMode == 1 ? CPA_TEXVA_BUMP_MIP : CPA_TEXVA_BUMP; r->wrapU = r->wrapV = CPA_WRAP_REPEAT; }   /* INFERRED substitute, see CpaTexDesc.substitute */
         else store_wrap(c->store, r->texVa, &r->wrapU, &r->wrapV);
-        st->staticBatches++;
+        CPA_STAT(st->staticBatches++);
     }
-    if (haveCull) st->staticTrisCulled = cull.nTriCulled;
+    if (haveCull) CPA_STAT(st->staticTrisCulled = cull.nTriCulled);
     TLAP(usStatic);
 
     /* 3. posed actors */
@@ -376,12 +382,12 @@ int cpa_render_build_frame(CpaRenderCtx *c, CpaRenderFrame *out, const CpaFrameI
     if (O->actorMode && c->haveTables) {
         CpaAnimRig *rig = (CpaAnimRig *)malloc(sizeof *rig);
         for (uint32_t a = 0; rig && a < in->nActors && !B.oom; a++) {
-            const CpaRenderActor *ra = &in->actors[a]; CpaAnimActor A; st->actorsGiven++;
-            if (O->actorMode == 2 && haveVis && !bsearch(&ra->soVa, drawnActors, nDrawnActors, 4, cmp_u32)) { st->actorsVisCulled++; continue; }
+            const CpaRenderActor *ra = &in->actors[a]; CpaAnimActor A; CPA_STAT(st->actorsGiven++);
+            if (O->actorMode == 2 && haveVis && !bsearch(&ra->soVa, drawnActors, nDrawnActors, 4, cmp_u32)) { CPA_STAT(st->actorsVisCulled++); continue; }
             TLAP(usActorGeo);
-            if (!cpa_anim_actor_open(&A, aim, &c->tables, ra->soVa) || !cpa_anim_rig_pose(&A, ra->anim, ra->frame, O->animMode, ra->matrix, rig)) { TLAP(usPose); st->actorsFailed++; continue; }
+            if (!cpa_anim_actor_open(&A, aim, &c->tables, ra->soVa) || !cpa_anim_rig_pose(&A, ra->anim, ra->frame, O->animMode, ra->matrix, rig)) { TLAP(usPose); CPA_STAT(st->actorsFailed++); continue; }
             TLAP(usPose);
-            st->actorsPosed++;
+            CPA_STAT(st->actorsPosed++);
             uint32_t mark = B.n, amark = B.an; Box box; memset(&box, 0, sizeof box);
             CpaLight actL[CPA_RENDER_MAXLIGHTS], secL[CPA_RENDER_MAXLIGHTS]; const CpaLight *stack = B.lights; uint32_t nStack = B.nLights;
             if (B.lighting && ra->sectorSO) { uint32_t ns = cpa_light_sector_lights(aim, ra->sectorSO, secL, CPA_RENDER_MAXLIGHTS); if (ns) { stack = secL; nStack = ns; } }   /* the sector's own stack (VERIFIED) beats the stale RAM array */
@@ -394,9 +400,9 @@ int cpa_render_build_frame(CpaRenderCtx *c, CpaRenderFrame *out, const CpaFrameI
                 int obj = rig->pose.ch[ch].obj; if (obj < 0) continue;
                 uint32_t geo = cpa_anim_obj_geo(&A, obj); if (geo) actor_geo(&B, aim, geo, rig->objM[ch], rig->world[ch], &box, &st->actorElemSkipped);
             }
-            if (!box.any || !cpa_vis_box_test(&fr, box.mn, box.mx)) { B.n = mark; B.an = amark; st->actorsBboxCulled++; continue; }
+            if (!box.any || !cpa_vis_box_test(&fr, box.mn, box.mx)) { B.n = mark; B.an = amark; CPA_STAT(st->actorsBboxCulled++); continue; }
             if (transList) for (uint32_t q = mark; q < B.n; q++) { RB *rb = &B.b[q]; rb->pass = CPA_PASS_TRANSLUCENT; rb->blend = CPA_BLEND_ALPHA; rb->alphaTest = 0; rb->cullBack = 0; }
-            st->actorsDrawn++; st->actorBatches += B.n - mark;
+            CPA_STAT(st->actorsDrawn++; st->actorBatches += B.n - mark);
         }
         free(rig);
     }
@@ -411,16 +417,16 @@ int cpa_render_build_frame(CpaRenderCtx *c, CpaRenderFrame *out, const CpaFrameI
         for (int k = 0; k < 6; k++) { uint32_t o = B.an + (uint32_t)k; B.acol[o] = scol; memcpy(B.apos + 3 * (size_t)o, q + 3 * tri[k], 12); B.auv[2 * (size_t)o] = quv[tri[k]][0]; B.auv[2 * (size_t)o + 1] = quv[tri[k]][1]; }
         RB *r = rb_new(&B); if (!r) break;
         r->first = B.an; r->count = 6; B.an += 6; r->arena = 1; r->source = CPA_SRC_SPRITE; r->texVa = sp->texVa; r->pass = sp->pass; r->blend = sp->blend; r->alphaTest = sp->alphaTest;
-        r->cullBack = 0; r->wrapU = sp->wrapU; r->wrapV = sp->wrapV; st->spriteQuads++;
+        r->cullBack = 0; r->wrapU = sp->wrapU; r->wrapV = sp->wrapV; CPA_STAT(st->spriteQuads++);
         if (O->flagRule && sp->src < S->nSprites && S->sprites[sp->src].texVa && S->sprites[sp->src].texFlagsValid) {
-            uint8_t cb; flag_class(S->sprites[sp->src].texFlags, O->cutoutAsTranslucent, &r->pass, &r->blend, &r->alphaTest, &cb); B.nByFlags++;
+            uint8_t cb; flag_class(S->sprites[sp->src].texFlags, O->cutoutAsTranslucent, &r->pass, &r->blend, &r->alphaTest, &cb); CPA_STAT(B.nByFlags++);
         }
         store_wrap(c->store, r->texVa, &r->wrapU, &r->wrapV);
     }
     cpa_drawlist_free(&dl); cpa_vis_cull_free(&cull); cpa_vis_free(&vis); free(drawnActors);
     TLAP(usSprites);
     if (B.oom) { free(B.b); free(B.apos); free(B.auv); free(B.acol); return 0; }
-    st->srcBatches = B.n;
+    CPA_STAT(st->srcBatches = B.n);
     if (O->cutoutAsTranslucent) for (uint32_t i = 0; i < B.n; i++) { RB *r = &B.b[i]; if (r->pass == CPA_PASS_CUTOUT) { r->pass = CPA_PASS_TRANSLUCENT; r->blend = CPA_BLEND_ALPHA; r->alphaTest = 0; r->cullBack = 0; } }
 
     /* 5. order per pass, copy into the frame stream, merge identical adjacent states */
@@ -462,12 +468,17 @@ int cpa_render_build_frame(CpaRenderCtx *c, CpaRenderFrame *out, const CpaFrameI
                 if (r->uvRule == CPA_UVRULE_OVERLAY) { o->u *= CPA_OVERLAY_UV_SCALE; o->v *= CPA_OVERLAY_UV_SCALE; }
                 else if (r->uvRule == CPA_UVRULE_OVERLAY_FLIPV) { o->u *= CPA_OVERLAY_UV_SCALE; o->v = CPA_OVERLAY_UV_SCALE * (1.0f - U[1]); }
             }
-            uint32_t tris = r->count / 3; st->trisPass[p] += tris; memset(out->triSource + (out->nVerts - r->count) / 3, r->source, tris);
-            if (r->layer) st->trisLayer2 += tris; else if (r->source == CPA_SRC_STATIC) st->trisStatic += tris; else if (r->source == CPA_SRC_ACTOR) st->trisActor += tris; else st->trisSprite += tris;
+            uint32_t tris = r->count / 3; CPA_STAT(st->trisPass[p] += tris);
+            memset(out->triSource + (out->nVerts - r->count) / 3, r->source, tris);
+            if (r->layer) CPA_STAT(st->trisLayer2 += tris);
+            else if (r->source == CPA_SRC_STATIC) CPA_STAT(st->trisStatic += tris);
+            else if (r->source == CPA_SRC_ACTOR) CPA_STAT(st->trisActor += tris);
+            else CPA_STAT(st->trisSprite += tris);
         }
-        st->drawsPass[p] = out->nDraws - out->passStart[p];
+        CPA_STAT(st->drawsPass[p] = out->nDraws - out->passStart[p]);
     }
-    out->passStart[CPA_PASS_COUNT] = out->nDraws; st->nDraws = out->nDraws;
+    out->passStart[CPA_PASS_COUNT] = out->nDraws; CPA_STAT(st->nDraws = out->nDraws);
+#ifndef R2_MIN_TELEMETRY
     { /* distinct textures */
         uint32_t *t = (uint32_t *)malloc((out->nDraws + 1) * 4), n = 0;
         if (t) { for (uint32_t i = 0; i < out->nDraws; i++) if (out->draws[i].texVa && !out->draws[i].layer) {
@@ -476,7 +487,8 @@ int cpa_render_build_frame(CpaRenderCtx *c, CpaRenderFrame *out, const CpaFrameI
             for (uint32_t i = 0; i < n; i++) if (!i || t[i] != t[i - 1]) { st->texturesUsed++; if (c->store && !cpa_texstore_find(c->store, t[i])) st->texturesMissing++; }
             free(t); }
     }
-    st->passByFlags = B.nByFlags;
+#endif
+    CPA_STAT(st->passByFlags = B.nByFlags);
     TLAP(usVerts);
     if (in->hud && in->hud->n) {   /* 2D pass: pass/blend/wrap per quad (cpa_hud.h rules) */
         out->hud = (CpaRenderHud *)calloc(in->hud->n, sizeof *out->hud);
@@ -484,10 +496,10 @@ int cpa_render_build_frame(CpaRenderCtx *c, CpaRenderFrame *out, const CpaFrameI
             CpaRenderHud *h = &out->hud[out->nHud++]; h->q = in->hud->q[i];
             uint32_t fl = 0, minA = 255; int tr, ad; const CpaTexEntry *e = c->store ? cpa_texstore_find(c->store, h->q.texVa) : NULL;
             for (int k = 0; k < 4; k++) { uint32_t a = h->q.argb[k] >> 24; if (a < minA) minA = a; }
-            if (e) { fl = e->flags; h->wrapU = e->wrapU; h->wrapV = e->wrapV; } else { h->wrapU = h->wrapV = CPA_WRAP_CLAMP; if (c->store) st->hudTexMissing++; }
+            if (e) { fl = e->flags; h->wrapU = e->wrapU; h->wrapV = e->wrapV; } else { h->wrapU = h->wrapV = CPA_WRAP_CLAMP; if (c->store) CPA_STAT(st->hudTexMissing++); }
             cpa_hud_pass(fl, minA, &tr, &ad);
             h->pass = tr ? CPA_PASS_TRANSLUCENT : CPA_PASS_OPAQUE; h->blend = tr ? (ad ? CPA_BLEND_ADD : CPA_BLEND_ALPHA) : CPA_BLEND_NONE;
-            st->hudQuads++; st->hudTranslucent += tr; st->hudAdditive += ad;
+            CPA_STAT(st->hudQuads++; st->hudTranslucent += tr; st->hudAdditive += ad);
         }
     }
     TLAP(usHud);

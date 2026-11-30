@@ -26,14 +26,14 @@ void vita_gl_present_fb(uint32_t fb_offset);                   /* direct frame-b
 void vita_gl_capture_scene(uint32_t off0, uint32_t off1);       /* snapshot the last presented scene into the 640x480 RGB565 frame-buffer shadows at off0/off1 (base image of the swirl) */
 int  vita_gl_rt_active(void);
 
-/* per-process GL submission counters (cheap; read by vita_main.c's periodic log and by the host fake-GL test) */
+/* per-process GL submission counters (disabled by R2_MIN_TELEMETRY; read by vita_main.c and host tests) */
 typedef struct VitaGlPerf {
     uint32_t frames, batches, draws, fog_draws, state_calls, state_skipped, tex_binds, tex_params, tex_uploads;
     uint64_t verts;                     /* vertices submitted (fog passes included) */
 } VitaGlPerf;
 extern VitaGlPerf vita_gl_perf;
 
-/* per-frame work counters of the frame being / last rendered (render thread; reset at the start of every job; plain increments, always compiled).  Used by the once-per-second [pf] log (R2_PF) and by test_glcount. */
+/* Per-frame work counters for [pf] and host tests; collection is disabled by R2_MIN_TELEMETRY. */
 typedef struct VitaGlPfFrame {
     uint32_t draws, fog_draws, batches, verts;           /* glDrawArrays calls (fog re-draws and shadow-volume draws included in draws), batches built, vertices submitted */
     uint32_t st_depth_test, st_depth_func, st_depth_mask, st_blend, st_blendfunc, st_alpha_test, st_alpha_ref, st_tex2d, st_env, st_colptr, st_stencil;   /* state calls that actually reached GL, by kind */

@@ -766,7 +766,17 @@ static void deliver_vblank(SH4Ctx *c) {          /* paced 60 Hz VBlank-in, as th
     int cu = vb_catchup && !hle_no_pace && due_ns;
     uint64_t due = cu ? due_ns : next_vb_ns;
     if (t < due) {
-        if (!hle_no_pace) { struct timespec ts = {0, (long)(due - t)}; uint64_t ts0 = r2_now_us(); int p_ = R2P_SET(1); nanosleep(&ts, 0); R2P_RESTORE(p_); g_perf.t_vsleep += r2_now_us() - ts0; g_perf.vsleep_n++; t = now_ns(); }
+        if (!hle_no_pace) {
+            struct timespec ts = {0, (long)(due - t)};
+#ifndef R2_MIN_TELEMETRY
+            uint64_t ts0 = r2_now_us();
+#endif
+            int p_ = R2P_SET(1); nanosleep(&ts, 0); R2P_RESTORE(p_);
+#ifndef R2_MIN_TELEMETRY
+            g_perf.t_vsleep += r2_now_us() - ts0; g_perf.vsleep_n++;
+#endif
+            t = now_ns();
+        }
         else { clock_skew_ns += next_vb_ns - t; t = now_ns(); }
     }
     if (vb_catchup && !hle_no_pace) due_ns = (cu && t >= due && t - due < 2 * FRAME_NS) ? due + FRAME_NS : t + FRAME_NS;

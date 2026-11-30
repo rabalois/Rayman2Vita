@@ -197,8 +197,8 @@ void OS_Vita_LogError(const char *fmt, ...) {
 /* ----------------------------------------------------------------------------
  * 4. Memory Management & Alignment Wrappers
  * ----------------------------------------------------------------------------
- * Every allocation tracks size metadata in a header so memory statistics
- * (current, peak, active count) can be monitored throughout level transitions.
+ * Every allocation tracks size metadata in a header for correct frees. Optional
+ * memory statistics are omitted when R2_MIN_TELEMETRY is enabled.
  * Aligned allocations store original base pointers immediately preceding
  * the aligned payload.
  */
@@ -212,6 +212,7 @@ typedef struct AllocHeader {
 
 static CPA_MemoryStats s_mem_stats = { 0, 0, 0 };
 
+#ifndef R2_MIN_TELEMETRY
 static void record_alloc(size_t size) {
     s_mem_stats.current_allocated_bytes += size;
     s_mem_stats.active_allocations++;
@@ -230,6 +231,10 @@ static void record_free(size_t size) {
         s_mem_stats.active_allocations--;
     }
 }
+#else
+#define record_alloc(size) ((void)0)
+#define record_free(size) ((void)0)
+#endif
 
 void *CPA_malloc(size_t size) {
     if (size == 0) {
@@ -361,6 +366,7 @@ void CPA_GetMemoryStats(CPA_MemoryStats *out_stats) {
 }
 
 void CPA_DumpMemoryStats(void) {
+#ifndef R2_MIN_TELEMETRY
     OS_Vita_LogInfo("=== CPA Vita Memory Statistics ===");
     OS_Vita_LogInfo("  Current Allocated: %zu bytes (%.2f MB)",
                     s_mem_stats.current_allocated_bytes,
@@ -371,6 +377,7 @@ void CPA_DumpMemoryStats(void) {
     OS_Vita_LogInfo("  Active Allocs:     %zu",
                     s_mem_stats.active_allocations);
     OS_Vita_LogInfo("  Heap User Limit:   %d MB", VITA_HEAP_SIZE_USER_MB);
+#endif
 }
 
 /* ----------------------------------------------------------------------------

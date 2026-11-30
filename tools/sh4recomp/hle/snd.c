@@ -7,14 +7,12 @@
 #include "swflag.h"
 #include "r2prof.h"
 #include "hle.h"
+#include "perf.h"
 /* sd library entry points called by the game's ACP sound engine (documentation + makes them `run_game --spy 8c0xxxxx`-able, because
  * hle/mkstubs.py scans this file for literals): sdLibInit 0x8C0F0A48, sdDrvInit 0x8C0F0948, 0x8C0EFB60 0x8C0EFBBC 0x8C0EFC44 0x8C0EFCB0 0x8C0EFF7C
  * 0x8C0F0044 0x8C0F0428 0x8C0F0478 0x8C0F04FC 0x8C0F05F4 0x8C0F066C 0x8C0F06BC 0x8C0F0750 0x8C0F07D0 0x8C0F0878 0x8C0F08E4, game sound init
  * 0x8C098776. None of them is hooked: they run as recompiled guest code against the emulated AICA below. */
 #include "snd.h"
-#ifndef SND_TEST
-#include "perf.h"      /* guest-thread cost counters (g_perf): stream tick, AICA lock waits */
-#endif
 /* R2_AUDIO_MODE (perf experiments, Makefile.vita VARIANT=v1_*): 0 = normal. 1 = frozen engine: snd_mix() returns silence and never advances the ARM7/AICA (the sd driver
  * never answers; the guest keeps running if its polls are non-blocking, see notes_perf_variants.md). 2 = ARM7 + timers are stepped (status words stay sane) but the 64-voice
  * generator, limiter and resampler are skipped (silence). */
@@ -54,7 +52,11 @@ static inline void lk_unlock(void) { pthread_mutex_unlock(&g_lk); }
 /* guest-thread acquisition of the AICA lock, timed (the audio thread holds it for up to MIX_CHUNK samples while it generates them): counted in g_perf.t_snd_lock / snd_lock_n */
 static inline void glk_lock(void) {
 #ifndef SND_TEST
+#ifndef R2_MIN_TELEMETRY
     uint64_t t = r2_now_us(); int p_ = R2P_SET(2); lk_lock(); R2P_RESTORE(p_); g_perf.t_snd_lock += r2_now_us() - t; g_perf.snd_lock_n++;
+#else
+    int p_ = R2P_SET(2); lk_lock(); R2P_RESTORE(p_);
+#endif
 #else
     lk_lock();
 #endif
@@ -346,7 +348,7 @@ static void chan_start(int ch) {
     c->sa = base | ((uint32_t)pcms << 28);
     if (pcms >= 2) { c->ad_pos = 0; c->s0 = adpcm_next(c, base, lsa); c->s1 = adpcm_next(c, base, lsa); }
     else { c->s0 = chan_sample(c, 0, base, pcms); c->s1 = chan_sample(c, 1, base, pcms); }
-    st_keyon++;
+    R2_TELEMETRY(st_keyon++);
     EVT("KEYON ch%d pcms=%d sa=%06x lsa=%u lea=%u loop=%d rr=%u d2r=%u tl=%u dl=%u fns=%u oct=%d pan=%u", ch, pcms, base, lsa, chn_reg(ch, 0xC) & 0xFFFF, (r0 >> 9) & 1, chn_reg(ch, 0x14) & 31, (r10 >> 11) & 31, (chn_reg(ch, 0x28) >> 8) & 255, (chn_reg(ch, 0x24) >> 8) & 15, chn_reg(ch, 0x18) & 0x3FF, ((int)((chn_reg(ch, 0x18) >> 11) & 15) ^ 8) - 8, chn_reg(ch, 0x24) & 31);
     if (TRACE && pcms >= 2) {      /* decode-quality probe: statistics of the first samples (a correct ADPCM decode is ~zero-mean, not saturated) */
         Chan t; memset(&t, 0, sizeof t); t.ad_step = 127; uint32_t n = chn_reg(ch, 0xC) & 0xFFFF; if (n > 8192) n = 8192;
@@ -639,7 +641,7 @@ SND_INL void dp_core(uint32_t opc, int S, int rd, uint32_t a, uint32_t b, int co
 __attribute__((noinline)) static int arm_step_gen(void) {      /* generic interpreter: returns cycles used */
     uint32_t pc = A.r[15] & ~3u, i = mrd(pc, 4);
     A.r[15] = pc + 4;
-    st_arm_instr++;
+    R2_TELEMETRY(st_arm_instr++);
     uint32_t cc = i >> 28;
     if (!cond_ok(cc)) return ARM_CYCLES_PER_INSN;
     int cyc = ARM_CYCLES_PER_INSN;
@@ -781,7 +783,7 @@ __attribute__((noinline)) static int arm_step_gen(void) {      /* generic interp
     }
     if (op1 == 7 && (i & 0x01000000u)) { exception(0x13, 0x08, pc + 4, 0); return cyc; }      /* SWI */
 undef:
-    st_undef++;
+    if (TRACE) st_undef++; else R2_TELEMETRY(st_undef++);
     if (TRACE && st_undef < 20) fprintf(stderr, "[arm] UNDEFINED instr %08x at %06x\n", i, pc);
     exception(0x1B, 0x04, pc + 4, 0);
     return cyc;
@@ -816,7 +818,7 @@ static int delay_skip(int64_t *budget) {
     A.r[3] = r3 - (uint32_t)m;
     A.cpsr = (A.cpsr & ~(FN | FZ | FC | FV)) | FC;
     A.r[15] = 0x7284;
-    st_arm_instr += 3 * (uint64_t)m; st_arm_bulk += 3 * (uint64_t)m;
+    R2_TELEMETRY(st_arm_instr += 3 * (uint64_t)m; st_arm_bulk += 3 * (uint64_t)m);
     *budget -= 8 * m;
     return 1;
 }
@@ -834,9 +836,9 @@ static inline void arm_cycles(int64_t cycles) {
         if (fiq_pend && !(A.cpsr & 0x40)) { A.r[15] = pc; exception(0x11, 0x1C, (pc & ~3u) + 4, 0x40); pc = A.r[15]; }
         if (pc == 0x194) {
             if (idle_ok && ram_rd(0x22c, 1) == 0 && ram_rd(0x22e, 1) == 0 && !(fiq_pend && !(A.cpsr & 0x40))
-                && ram_rd(0x13000, 4) == ram_rd(ram_rd(0x1808, 4), 4)) { st_idle++; budget = 0; break; }
+                && ram_rd(0x13000, 4) == ram_rd(ram_rd(0x1808, 4), 4)) { R2_TELEMETRY(st_idle++); budget = 0; break; }
         } else if (pc == 0x7284) {
-            A.r[15] = pc; st_arm_instr += ninstr; ninstr = 0;
+            A.r[15] = pc; R2_TELEMETRY(st_arm_instr += ninstr); ninstr = 0;
             if (delay_skip(&budget)) { pc = A.r[15]; continue; }
         }
         const uint32_t pcm = pc & ~3u;
@@ -867,11 +869,11 @@ static inline void arm_cycles(int64_t cycles) {
                 }
             }
         }
-        A.r[15] = pc; st_arm_instr += ninstr; ninstr = 0;
+        A.r[15] = pc; R2_TELEMETRY(st_arm_instr += ninstr); ninstr = 0;
         budget -= arm_step_gen();
         pc = A.r[15];
     }
-    A.r[15] = pc; st_arm_instr += ninstr;
+    A.r[15] = pc; R2_TELEMETRY(st_arm_instr += ninstr);
     arm_budget = budget;
 }
 
@@ -946,12 +948,16 @@ static void advance_locked(int n, int16_t *out) {
     if (g_tl_on) tl_frame();
     float mv = (aregs[0x2800 / 4] & 15) == 0 ? 0.0f : powf(2.0f, ((float)(aregs[0x2800 / 4] & 15) - 15.0f) * 0.5f);   /* MVOL: 15 = 0 dB, 3 dB/step (approximation) */
     for (int k = 0; k < n; k++) {
-        /* cost probe: every 64th sample is timed in its two halves (timers+ARM7 | voices) with the clock read at the boundaries; snd_get_stats extrapolates to a 1024-frame block */
+#ifndef R2_MIN_TELEMETRY
+        /* cost probe: every 64th sample is timed in its two halves (timers+ARM7 | voices); snd_get_stats extrapolates to a 1024-frame block */
         const int probe = (k & 63) == 0; uint64_t tp0 = 0, tp1 = 0;
         if (probe) tp0 = mix_now_us();
+#endif
         timers_tick();
         if (arm_run_flag) arm_cycles(ARM_CYCLES_PER_SAMPLE);
+#ifndef R2_MIN_TELEMETRY
         if (probe) tp1 = mix_now_us();
+#endif
 #if !defined(__vita__) && !defined(SND_TEST)
         if (g_slow_ns) { uint64_t e = mix_now_us() * 1000 + g_slow_ns; while (mix_now_us() * 1000 < e) ; }      /* host emulation of the Vita's slow audio thread (R2_SND_SLOW_NS=9000 ~ 10 ms per 1024-frame block) */
 #endif
@@ -960,13 +966,15 @@ static void advance_locked(int n, int16_t *out) {
 #else
         float l, r; render_sample(&l, &r);
 #endif
+#ifndef R2_MIN_TELEMETRY
         if (probe) { uint64_t tp2 = mix_now_us(); st_tp_arm += tp1 - tp0; st_tp_vox += tp2 - tp1; st_tp_n++; }
+#endif
         int32_t il = (int32_t)(l * g_master), ir = (int32_t)(r * g_master);
         if (aregs[0x2800 / 4] & 0x8000) { il = ir = (il + ir) / 2; }
         il = (int32_t)(il * mv); ir = (int32_t)(ir * mv);
         il = soft_limit(il); ir = soft_limit(ir);
-        uint32_t pk = (uint32_t)(il < 0 ? -il : il); if (pk > st_peak) st_peak = pk;
-        pk = (uint32_t)(ir < 0 ? -ir : ir); if (pk > st_peak) st_peak = pk;
+        R2_TELEMETRY({ uint32_t pk = (uint32_t)(il < 0 ? -il : il); if (pk > st_peak) st_peak = pk;
+            pk = (uint32_t)(ir < 0 ? -ir : ir); if (pk > st_peak) st_peak = pk; });
         if (out) { out[2 * k] = (int16_t)il; out[2 * k + 1] = (int16_t)ir; }
         if (g_wav) { int16_t p[2] = {(int16_t)il, (int16_t)ir}; fwrite(p, 2, 2, g_wav); g_wav_bytes += 4; }
         st_samples++;
@@ -1073,7 +1081,15 @@ static void stream_watchdog(uint32_t ctx) {
 }
 static void slots_snapshot(void);
 static void sf_disp_body(SH4Ctx *c);
-static void sf_disp(SH4Ctx *c) { uint64_t t0 = r2_now_us(); int p_ = R2P_SET(3); sf_disp_body(c); R2P_RESTORE(p_); g_perf.t_snd_tick += r2_now_us() - t0; g_perf.snd_tick_n++; }
+static void sf_disp(SH4Ctx *c) {
+#ifndef R2_MIN_TELEMETRY
+    uint64_t t0 = r2_now_us();
+#endif
+    int p_ = R2P_SET(3); sf_disp_body(c); R2P_RESTORE(p_);
+#ifndef R2_MIN_TELEMETRY
+    g_perf.t_snd_tick += r2_now_us() - t0; g_perf.snd_tick_n++;
+#endif
+}
 static void sf_disp_body(SH4Ctx *c) {
     const uint32_t ctx = 0x8C2D4968u; uint32_t pr = c->pr; int maxn = (g_sf_on && LD32(ctx) == 3) ? 8 : 1; uint32_t fade = 0;
     for (int i = 0; i < maxn; i++) {
@@ -1149,7 +1165,9 @@ int snd_init(int out_rate) {
     { volatile const char *pad = g_vita_layout_pad; (void)pad[0]; }     /* keep the layout pad alive through --gc-sections */
 #endif
     lk_init(); build_tables();
-    { uint64_t c0 = mix_now_us(), c1 = c0; for (int j = 0; j < 200; j++) c1 = mix_now_us(); g_clock_cal_us = (double)(c1 - c0) / 200.0; }   /* cost of one clock read (subtracted from the probes) */
+#ifndef R2_MIN_TELEMETRY
+    { uint64_t c0 = mix_now_us(), c1 = c0; for (int j = 0; j < 200; j++) c1 = mix_now_us(); g_clock_cal_us = (double)(c1 - c0) / 200.0; }
+#endif
     if (out_rate != 44100 && out_rate != 48000) out_rate = 44100;
     g_out_rate = out_rate; g_inited = 1;
     return 0;
@@ -1187,9 +1205,11 @@ void snd_mix(int16_t *out, int frames) {
     if (!g_inited) snd_init(44100);
     g_pull_mode = 1;
 #if R2_AUDIO_MODE == 1
-    memset(out, 0, (size_t)frames * 4); st_mix_calls++; return;       /* frozen engine (perf experiment): no ARM7, no AICA, silence */
+    memset(out, 0, (size_t)frames * 4); R2_TELEMETRY(st_mix_calls++); return;       /* frozen engine (perf experiment): no ARM7, no AICA, silence */
 #endif
+#ifndef R2_MIN_TELEMETRY
     uint64_t t0 = mix_now_us();
+#endif
     if (g_out_rate == 44100) {
         int done = 0;
         while (done < frames) {
@@ -1220,7 +1240,10 @@ void snd_mix(int16_t *out, int frames) {
         }
         g_rs_pos = pos; for (int j = 0; j < 4; j++) { g_rs_h[0][j] = h0[j]; g_rs_h[1][j] = h1[j]; }
     }
-    uint64_t dt = mix_now_us() - t0; st_mix_calls++; st_mix_us_tot += dt; if (dt > st_mix_us_max) st_mix_us_max = dt;
+#ifndef R2_MIN_TELEMETRY
+    uint64_t dt = mix_now_us() - t0;
+    R2_TELEMETRY(st_mix_calls++; st_mix_us_tot += dt; if (dt > st_mix_us_max) st_mix_us_max = dt);
+#endif
 }
 void snd_get_stats(SndStats *s) {
     lk_lock();
@@ -1282,7 +1305,7 @@ static void sh4_aram_wr(uint32_t a, int sz, uint32_t v) {
         if (o == 0x13200) { g_blk_s0 = st_samples; g_blk_n++; } else if (o == 0x1330C) { if (st_samples != g_blk_s0) { g_blk_torn++; char b[400]; int n = 0; for (int e = 0; e < 17; e++) { uint32_t cur = ram_rd(0x13200 + e * 16, 4); if (cur != g_blk_op[e]) n += snprintf(b + n, sizeof b - n, " e%d:wrote %08x now %08x arg %08x;", e, g_blk_op[e], cur, ram_rd(0x13204 + e * 16, 4)); }
             EV("CMDBLK_TORN: AICA ran %llu samples inside block write #%llu; entries consumed before the block was complete:%s", (unsigned long long)(st_samples - g_blk_s0), (unsigned long long)g_blk_n, n ? b : " none"); } } if (o >= 0x13200 && o < 0x13310 && !(o & 15) && sz == 4) g_blk_op[(o - 0x13200) >> 4] = v; }
     uint32_t o = a & 0x1FFFFF;
-    if (o == 0x13000 && sz == 4) { st_ringcmds += ((v - ram_rd(0x13000, 4)) & 0xFFF) >> 2; __sync_synchronize(); }   /* ring entries before the write pointer */
+    if (o == 0x13000 && sz == 4) { R2_TELEMETRY(st_ringcmds += ((v - ram_rd(0x13000, 4)) & 0xFFF) >> 2); __sync_synchronize(); }   /* ring entries before the write pointer */
     if (g_pull_mode && g_blk_lock) {
         /* The sd transport writes the 0x110-byte command block 0x13200..0x1330F word by word (ascending, op word of each 16-byte entry first). The ARM driver polls those op words on the
          * audio thread: without exclusion it consumed entries whose argument word was not stored yet (host: 1 torn block per 1000 at normal speed, 1 per 100 with a Vita-speed audio

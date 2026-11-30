@@ -34,13 +34,12 @@
 #include <psp2/sysmodule.h>
 #include <psp2/net/net.h>
 #include <psp2/net/netctl.h>
-#include "uvdb.h"
+#include <uvdb.h>
 
 static void vita_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
-static int s_debugger_active = 0;
 static void vita_debugger_init(void) {
-    if (!hle_switch("DEBUGGER")) return;
-    vita_log("[vita] VitaDebugger: DEBUGGER switch detected, initializing network and uvdb...");
+    if (!hle_switch("DEBUGGER") || !hle_switch("DEBUGGER_BREAK")) return;
+    vita_log("[vita] VitaDebugger: debugger switches detected, initializing network for UVDB...");
     int rc = sceSysmoduleLoadModule(SCE_SYSMODULE_NET);
     if (rc < 0) {
         vita_log("[vita] VitaDebugger: sceSysmoduleLoadModule failed: 0x%08x", rc);
@@ -62,23 +61,8 @@ static void vita_debugger_init(void) {
         vita_log("[vita] VitaDebugger: sceNetCtlInit failed: 0x%08x", rc);
         return;
     }
-    const struct uvdb_config dbg_cfg = {
-        .port = 1234,
-        .max_packet_buffer = 256 * 1024,
-    };
-    uvdb_configure(&dbg_cfg);
-    uvdb_register_thread("rayman2_game");
-    rc = uvdb_start_server();
-    if (rc < 0) {
-        vita_log("[vita] VitaDebugger: uvdb_start_server failed: %d", rc);
-        return;
-    }
-    s_debugger_active = 1;
-    vita_log("[vita] VitaDebugger: server listening on port 1234");
-    if (hle_switch("DEBUGGER_BREAK")) {
-        vita_log("[vita] VitaDebugger: DEBUGGER_BREAK switch detected, entering breakpoint...");
-        uvdb_enter();
-    }
+    vita_log("[vita] VitaDebugger: entering UVDB breakpoint...");
+    uvdb_enter();
 }
 #endif
 
@@ -94,8 +78,13 @@ int _newlib_heap_size_user = 96 * 1024 * 1024;
 
 static SH4Ctx ctx;
 
+#ifndef R2_NO_FILE_LOG
+#define R2_NO_FILE_LOG 0
+#endif
+
 /* [vita] messages go to hle_log (stderr -> Vita3K console) AND to ux0:data/rayman2/rayman2.log (flushed per line: survives a crash,
  * works on real hardware where stderr goes nowhere). */
+#if !R2_NO_FILE_LOG
 static SceUID s_logfd = -1;
 /* Wait-free logging.  v13/rt2 showed the render thread (which printed the 12-line [perf] block) stuck for 0.1 - 0.8 s at every 300-frame boundary, first with synchronous SD writes, then still with a
  * mutex-like spin lock shared with a low-priority writer thread (a priority-inversion candidate: a higher-priority thread spinning on a lock held by a preempted lower-priority thread on the same core).
@@ -132,12 +121,6 @@ static void vita_log_ring(int ring, const char *fmt, va_list ap) {
     }
     ring_put(&s_ring[ring], buf, n);
 }
-static void vita_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
-static void vita_log(const char *fmt, ...) { va_list ap; va_start(ap, fmt); vita_log_ring(0, fmt, ap); va_end(ap); }
-static void vita_log_aud(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
-static void vita_log_aud(const char *fmt, ...) { va_list ap; va_start(ap, fmt); vita_log_ring(2, fmt, ap); va_end(ap); }
-static void vita_log_rt(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
-static void vita_log_rt(const char *fmt, ...) { va_list ap; va_start(ap, fmt); vita_log_ring(1, fmt, ap); va_end(ap); }
 uint32_t r2_perf_post_dbg[4];   /* us in perf_post: switch check / mailbox copy / NO_PERF_LOG value / calls ([rstall] in vita_gl_render.c) */
 static void perf_post(const R2Perf *snap, unsigned long frame) {     /* render thread: wait-free copy of ~500 bytes */
     const uint64_t p0 = sceKernelGetProcessTimeWide();
@@ -180,6 +163,27 @@ static void vita_log_start_async(void) {
     SceUID t = sceKernelCreateThread("rayman2_log", log_writer_thread, 0x10000100 + 60, 64 * 1024, 0, SCE_KERNEL_CPU_MASK_USER_ALL, NULL);
     if (t >= 0 && sceKernelStartThread(t, 0, NULL) >= 0) { r2_perf_post = perf_post; s_log_async = 1; }
 }
+#else
+uint32_t r2_perf_post_dbg[4];
+static void vita_log_ring(int ring, const char *fmt, va_list ap) {
+    (void)ring;
+#if R2_CLIB_PRINTF
+    char buf[512];
+    vsnprintf(buf, sizeof buf, fmt, ap);
+    sceClibPrintf("%s\n", buf);
+#else
+    (void)fmt;
+    (void)ap;
+#endif
+}
+#endif
+
+static void vita_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static void vita_log(const char *fmt, ...) { va_list ap; va_start(ap, fmt); vita_log_ring(0, fmt, ap); va_end(ap); }
+static void vita_log_aud(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static void vita_log_aud(const char *fmt, ...) { va_list ap; va_start(ap, fmt); vita_log_ring(2, fmt, ap); va_end(ap); }
+static void vita_log_rt(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static void vita_log_rt(const char *fmt, ...) { va_list ap; va_start(ap, fmt); vita_log_ring(1, fmt, ap); va_end(ap); }
 
 /* Update controller state from PS Vita hardware to Dreamcast Maple pad */
 /* 16:9 (the game's own wide mode, see ta_hle.c): default on; -DR2_VITA_WIDE=0 builds with the 4:3 pillarbox default; SELECT toggles at run time. */
@@ -199,8 +203,8 @@ static void vita_update_input(void) {
     uint32_t dc_buttons = 0;
     if (pad.buttons & SCE_CTRL_CROSS)    dc_buttons |= PAD_A;
     if (pad.buttons & SCE_CTRL_CIRCLE)   dc_buttons |= PAD_B;
-    if (pad.buttons & SCE_CTRL_SQUARE)   dc_buttons |= PAD_X;
-    if (pad.buttons & SCE_CTRL_TRIANGLE) dc_buttons |= PAD_Y;
+    if (pad.buttons & SCE_CTRL_SQUARE)   dc_buttons |= PAD_B;
+    // if (pad.buttons & SCE_CTRL_TRIANGLE) dc_buttons |= PAD_Y;
     if (pad.buttons & SCE_CTRL_START)    dc_buttons |= PAD_START;
     if (pad.buttons & SCE_CTRL_UP)       dc_buttons |= PAD_UP;
     if (pad.buttons & SCE_CTRL_DOWN)     dc_buttons |= PAD_DOWN;
@@ -209,7 +213,7 @@ static void vita_update_input(void) {
 
     PadAnalog dc_analog;
     dc_analog.lt = (pad.buttons & SCE_CTRL_LTRIGGER) ? 255 : 0;
-    dc_analog.rt = (pad.buttons & SCE_CTRL_RTRIGGER) ? 255 : 0;
+    dc_analog.rt = (pad.buttons & (SCE_CTRL_RTRIGGER | SCE_CTRL_TRIANGLE)) ? 255 : 0;
     dc_analog.joyx = pad.lx;
     dc_analog.joyy = pad.ly;
     dc_analog.joy2x = pad.rx;
@@ -223,9 +227,12 @@ static void vita_input_callback(SH4Ctx *c) {
     vita_update_input();
 }
 
+#if !R2_NO_FILE_LOG
 static void perf_sink(const char *line) { vita_log_rt("%s", line); }
+#endif
+#ifndef R2_MIN_TELEMETRY
 static uint64_t acc_render, acc_swap, acc_ta, acc_ta_n;
-#ifdef R2_VITA_PROFILE
+#if defined(R2_VITA_PROFILE) && !defined(R2_MIN_TELEMETRY)
 /* make -f Makefile.vita PROFILE=1: hot-spot split via the linker (-Wl,--wrap): time spent in the GL submit and in the swap (vsync wait) per frame. */
 extern void __real_vita_gl_render_frame(const TaFrame *frame);
 extern void __real_vita_gl_swap(void);
@@ -239,9 +246,16 @@ void __wrap_vita_gl_swap(void) { uint64_t t = sceKernelGetProcessTimeWide(); __r
 
 /* frame timing: begin->end = guest scene build + TA parse inside kmBegin..kmRender; frame-to-frame = full period (vsynced render included) */
 static uint64_t t_begin, t_last_end, acc_build, acc_period; static unsigned acc_n;
-static void vita_frame_begin(SH4Ctx *c) { vita_update_input(); (void)c; t_begin = sceKernelGetProcessTimeWide(); }
+static void vita_frame_begin(SH4Ctx *c) {
+    vita_update_input();
+    (void)c;
+#ifndef R2_MIN_TELEMETRY
+    t_begin = sceKernelGetProcessTimeWide();
+#endif
+}
 static void vita_frame_end(SH4Ctx *c) {
     (void)c;
+#ifndef R2_MIN_TELEMETRY
     uint64_t now = sceKernelGetProcessTimeWide();
     acc_build += now - t_begin; if (t_last_end) acc_period += now - t_last_end; t_last_end = now;
     if (++acc_n == 300) {
@@ -265,7 +279,12 @@ static void vita_frame_end(SH4Ctx *c) {
             p0 = p; t0 = t;
         }
     }
+#endif
 }
+#else
+static void vita_frame_begin(SH4Ctx *c) { (void)c; vita_update_input(); }
+static void vita_frame_end(SH4Ctx *c) { (void)c; }
+#endif
 
 static int dir_exists(const char *path) {
     DIR *d = opendir(path);
@@ -313,8 +332,10 @@ static void vita_set_clocks(void) {
 #endif
 static int game_main(void) {
     hle_verbose = R2_VITA_VERBOSE;
+#if !R2_NO_FILE_LOG
     r2_perf_sink = perf_sink;
     vita_log_start_async();
+#endif
 #ifdef R2_USE_VITADEBUGGER
     vita_debugger_init();
 #endif
@@ -322,10 +343,12 @@ static int game_main(void) {
     r2p_start();
 #endif
     vita_set_clocks();
+#ifndef R2_MIN_TELEMETRY
     {   /* real-hardware cost of one clock read (what the R2_PERF probes pay): 4000 back-to-back reads, logged once */
         uint64_t a = sceKernelGetProcessTimeWide(), sink = 0; for (int i = 0; i < 4000; i++) sink += sceKernelGetProcessTimeWide(); uint64_t b = sceKernelGetProcessTimeWide();
         vita_log("[vita] clock read cost: %.0f ns per sceKernelGetProcessTimeWide() call (%u us for 4000 reads%s)", (double)(b - a) * 1000.0 / 4001.0, (unsigned)(b - a), sink ? "" : " ");
     }
+#endif
     { extern const char r2_variant_name[], r2_variant_flags[]; vita_log("[vita] variant: %s | %s | game cpu mask 0x%x audio cpu mask 0x%x", r2_variant_name, r2_variant_flags, (unsigned)R2_GAME_CPU, (unsigned)R2_AUDIO_CPU); }   /* Makefile.vita VARIANT: pasted logs identify themselves */
 
     /* 1. Set controller sampling mode (with Vita3K fallback to standard analog mode) */
@@ -422,19 +445,23 @@ static int audio_thread(SceSize args, void *argp) {
     if (port < 0) { vita_log_aud("[vita] audio: sceAudioOutOpenPort failed 0x%08x", port); return 0; }
     static int16_t buf[2][1024 * 2] __attribute__((aligned(64)));
     int buf_idx = 0;
+#ifndef R2_MIN_TELEMETRY
     unsigned long blocks = 0; int peak = 0, gpeak = 0; uint32_t aud_win_max = 0;
     uint64_t last = sceKernelGetProcessTimeWide();
-#ifdef R2_USE_VITADEBUGGER
-    if (s_debugger_active) uvdb_register_thread("rayman2_audio");
 #endif
     vita_log_aud("[vita] audio thread running (port %d)", port);
     for (;;) {
         int16_t *cur_buf = buf[buf_idx];
+#ifndef R2_MIN_TELEMETRY
         { uint64_t tm0 = sceKernelGetProcessTimeWide(); snd_mix(cur_buf, 1024); uint32_t d = (uint32_t)(sceKernelGetProcessTimeWide() - tm0);
           g_perf.aud_us_tot += d; g_perf.aud_blocks++; if (d > aud_win_max) aud_win_max = d; }
         for (int i = 0; i < 2048; i++) { int v = cur_buf[i] < 0 ? -cur_buf[i] : cur_buf[i]; if (v > peak) peak = v; }
+#else
+        snd_mix(cur_buf, 1024);
+#endif
         sceAudioOutOutput(port, cur_buf);
         buf_idx ^= 1;
+#ifndef R2_MIN_TELEMETRY
         blocks++;
         uint64_t now = sceKernelGetProcessTimeWide();
         if (now - last >= 5000000) {
@@ -447,6 +474,7 @@ static int audio_thread(SceSize args, void *argp) {
             { static uint32_t last_note_seq; if (st.stream_note_seq != last_note_seq) { last_note_seq = st.stream_note_seq; vita_log_aud("[vita] audio stream hole: %s", st.stream_note); } }
             peak = 0; last = now;
         }
+#endif
     }
     return 0;
 }
@@ -461,9 +489,6 @@ static int game_thread(SceSize args, void *argp) {
 int main(int argc, char **argv) {
     (void)argc;
     (void)argv;
-#ifdef R2_USE_VITADEBUGGER
-    uvdb_register_thread("main");
-#endif
 #ifdef R2_NO_GAME_THREAD   /* diagnostic: run on the main thread */
     return game_thread(0, NULL);
 #endif

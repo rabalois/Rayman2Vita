@@ -7,6 +7,7 @@
 #include "hle_priv.h"
 #include "texmap.h"
 #include "ta.h"
+#include "perf.h"
 #include <string.h>
 #include <stdlib.h>
 
@@ -46,9 +47,9 @@ static void snap(HleTex *t, uint32_t gd) { for (int i = 0; i < 8; i++) t->desc[i
 static void h_create(SH4Ctx *c) {
     uint32_t gd = c->r[4], pr = c->pr;
     hle_orig(c, 0x8C0D6A00); c->pr = pr;
-    n_create++;
+    R2_TELEMETRY(n_create++);
     int rv = (int)R(0);
-    if (rv != 0) n_create_fail++;
+    if (rv != 0) R2_TELEMETRY(n_create_fail++);
     uint32_t vaddr = LD32(gd + 0x1C);
     if (hle_verbose >= 2 || (hle_verbose && rv != 0))
         hle_log("[tex] create desc=%08x -> rv=%d vram=%08x  desc: %08x %08x %08x %08x %08x %08x %08x %08x pr=%08x", gd, rv, vaddr,
@@ -59,7 +60,7 @@ static void h_load(SH4Ctx *c) {
     uint32_t gd = c->r[4], src = c->r[5], pr = c->pr;
     uint32_t struct_va = c->r[13];
     hle_orig(c, 0x8C0D6AC0); c->pr = pr;
-    n_load++;
+    R2_TELEMETRY(n_load++);
     uint32_t vaddr = LD32(gd + 0x1C);
     if (hle_verbose >= 2) hle_log("[tex] load desc=%08x src=%08x vram=%08x type=%08x fmt=%08x rv=%u pr=%08x", gd, src, vaddr, LD32(gd), LD32(gd + 24), R(0), pr);
     HleTex *t = slot_for(vaddr, gd); snap(t, gd); t->src = src; t->loaded = 1; t->gen++; s_gen_total++;
@@ -168,7 +169,8 @@ static uint32_t tex_content_hash(uint32_t tcw, uint32_t tsp)
 {
     uint32_t off, n; tex_hash_range(tcw, tsp, &off, &n);
     if (!n) return 0;
-    hle_texstats.hash_bytes += n; hle_texstats.hash_calls++;
+    R2_TELEMETRY(hle_texstats.hash_bytes += n);
+    R2_TELEMETRY(hle_texstats.hash_calls++);
     return ta_hash_bytes(hle_vram_ptr() + off, n);
 }
 /* hash of the palette entries a 4bpp/8bpp texture reads + PAL_RAM_CTRL; 0 for other formats */
@@ -180,7 +182,7 @@ static uint32_t tex_pal_hash(uint32_t tcw)
     if (fmt == 5) { uint32_t b = ((tcw >> 21) & 63) << 4; for (uint32_t i = 0; i < 16; i++) { h ^= pal[(b + i) & 1023]; h *= 16777619u; } }
     else if (fmt == 6) { uint32_t b = ((tcw >> 25) & 3) << 8; for (uint32_t i = 0; i < 256; i++) { h ^= pal[(b + i) & 1023]; h *= 16777619u; } }
     else return 0;
-    hle_texstats.pal_hashes++;
+    R2_TELEMETRY(hle_texstats.pal_hashes++);
     return h ^ pr[(0x005F8108u - 0x005F8000u) >> 2];
 }
 void hle_texstamp_set(HleTexStamp *s, uint32_t tcw, uint32_t tsp)
@@ -194,18 +196,18 @@ void hle_texstamp_set(HleTexStamp *s, uint32_t tcw, uint32_t tsp)
 int hle_texstamp_valid(HleTexStamp *s, uint32_t tcw, uint32_t tsp)
 {
     int fmt = (int)((tcw >> 27) & 7);
-    hle_texstats.checks++;
+    R2_TELEMETRY(hle_texstats.checks++);
     if (fmt == 5 || fmt == 6) {
         uint32_t pe = hle_pvr_pal_epoch();
         if (pe != s->pal_epoch) {
-            if (tex_pal_hash(tcw) != s->pal_hash) { hle_texstats.invalid++; return 0; }
+            if (tex_pal_hash(tcw) != s->pal_hash) { R2_TELEMETRY(hle_texstats.invalid++); return 0; }
             s->pal_epoch = pe;
         }
     }
     uint32_t off, n; tex_hash_range(tcw, tsp, &off, &n);
     uint32_t me = hle_vram_max_epoch(off, n);
-    if (me == s->vram_epoch) { hle_texstats.epoch_hits++; return 1; }
-    if (tex_content_hash(tcw, tsp) != s->content_hash) { hle_texstats.invalid++; return 0; }
-    s->vram_epoch = me; hle_texstats.hash_same++;
+    if (me == s->vram_epoch) { R2_TELEMETRY(hle_texstats.epoch_hits++); return 1; }
+    if (tex_content_hash(tcw, tsp) != s->content_hash) { R2_TELEMETRY(hle_texstats.invalid++); return 0; }
+    s->vram_epoch = me; R2_TELEMETRY(hle_texstats.hash_same++);
     return 1;
 }

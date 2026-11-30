@@ -1,4 +1,4 @@
-/* perf.h - cheap always-on per-frame timing breakdown (compile switch R2_PERF, default 1; -DR2_PERF=0 removes it).
+/* perf.h - per-frame timing breakdown (compile switch R2_PERF, default 1; -DR2_PERF=0 removes it; R2_MIN_TELEMETRY also disables optional collectors).
  * Collected on the guest/game thread (and the audio thread for its own fields), reported every R2_PERF_FRAMES (120) frames by r2_perf_report() to
  * ux0:data/rayman2/rayman2.log (Vita, via r2_perf_sink = vita_log) / stderr (host).  Overhead budget < 0.2 ms/frame: ~10 clock reads per frame plus one probe pair per 32 TA store-queue
  * writes (sceKernelGetProcessTimeWide is one cheap SVC; host: clock_gettime). */
@@ -18,7 +18,16 @@
 #define R2_SQF_UNIT 1000.0   /* host probe is in ns */
 #endif
 #ifndef R2_PERF
+#ifdef R2_MIN_TELEMETRY
+#define R2_PERF 0
+#else
 #define R2_PERF 1
+#endif
+#endif
+#if defined(R2_MIN_TELEMETRY)
+#define R2_TELEMETRY(expr) ((void)0)
+#else
+#define R2_TELEMETRY(expr) do { expr; } while (0)
 #endif
 #ifndef R2_PERF_FRAMES
 #define R2_PERF_FRAMES 300
