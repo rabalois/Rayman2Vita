@@ -733,14 +733,14 @@ static void debug_capture_poll(void)
  * ---------------------------------------------------------------------------- */
 static struct { int depth_test, depth_func, depth_mask, blend, bsrc, bdst, alpha_test, alpha_ref, tex2d, env; const void *colptr; int colstride; } gc;
 static void gc_reset(void) { memset(&gc, 0xFF, sizeof gc); gc.colptr = (const void *)(uintptr_t)~(uintptr_t)0; }
-#define GC_SET(field, val, call) do { int _v = (int)(val); if (gc.field != _v) { gc.field = _v; call; R2_TELEMETRY(vita_gl_perf.state_calls++; pf.st_##field++;) } else R2_TELEMETRY(vita_gl_perf.state_skipped++); } while (0)
+#define GC_SET(field, val, call) do { int _v = (int)(val); if (gc.field != _v) { gc.field = _v; call; R2_TELEMETRY(vita_gl_perf.state_calls++; pf.st_##field++;); } else R2_TELEMETRY(vita_gl_perf.state_skipped++); } while (0)
 static inline void gc_depth_test(int on) { GC_SET(depth_test, on, if (on) glEnable(GL_DEPTH_TEST); else glDisable(GL_DEPTH_TEST)); }
 static inline void gc_depth_func(GLenum f) { GC_SET(depth_func, f, glDepthFunc(f)); }
 static inline void gc_depth_mask(int m) { GC_SET(depth_mask, m, glDepthMask(m ? GL_TRUE : GL_FALSE)); }
 static inline void gc_blend(int on) { GC_SET(blend, on, if (on) glEnable(GL_BLEND); else glDisable(GL_BLEND)); }
 static inline void gc_blend_func(GLenum s, GLenum d)
 {
-    if (gc.bsrc != (int)s || gc.bdst != (int)d) { gc.bsrc = (int)s; gc.bdst = (int)d; glBlendFunc(s, d); R2_TELEMETRY(vita_gl_perf.state_calls++; pf.st_blendfunc++;) } else R2_TELEMETRY(vita_gl_perf.state_skipped++);
+    if (gc.bsrc != (int)s || gc.bdst != (int)d) { gc.bsrc = (int)s; gc.bdst = (int)d; glBlendFunc(s, d); R2_TELEMETRY(vita_gl_perf.state_calls++; pf.st_blendfunc++;); } else R2_TELEMETRY(vita_gl_perf.state_skipped++);
 }
 static inline void gc_alpha_test(int on) { GC_SET(alpha_test, on, if (on) glEnable(GL_ALPHA_TEST); else glDisable(GL_ALPHA_TEST)); }
 static inline void gc_alpha_ref(int ref255) { GC_SET(alpha_ref, ref255, glAlphaFunc(GL_GEQUAL, (float)ref255 / 255.0f)); }
@@ -748,7 +748,7 @@ static inline void gc_tex2d(int on) { GC_SET(tex2d, on, if (on) glEnable(GL_TEXT
 static inline void gc_texenv(GLint m) { GC_SET(env, m, glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, m)); }
 static inline void gc_color_ptr(const void *p, int stride)
 {
-    if (gc.colptr != p || gc.colstride != stride) { gc.colptr = p; gc.colstride = stride; glColorPointer(4, GL_FLOAT, stride, p); R2_TELEMETRY(vita_gl_perf.state_calls++; pf.st_colptr++;) } else R2_TELEMETRY(vita_gl_perf.state_skipped++);
+    if (gc.colptr != p || gc.colstride != stride) { gc.colptr = p; gc.colstride = stride; glColorPointer(4, GL_FLOAT, stride, p); R2_TELEMETRY(vita_gl_perf.state_calls++; pf.st_colptr++;); } else R2_TELEMETRY(vita_gl_perf.state_skipped++);
 }
 
 static TaClipVertex *s_cv = NULL;
